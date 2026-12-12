@@ -11,6 +11,8 @@ namespace Pandre.Desktop.ViewModels;
 public sealed partial class NavItem : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
 {
     public required string Title { get; init; }
+    public string? ShortTitle { get; init; }
+    public string SidebarTitle => ShortTitle ?? Title;
     public required string Icon { get; init; }         // Regular（未选中）
     public string? IconFilled { get; init; }           // Filled（当前页）
     public required ViewModelBase Page { get; init; }
@@ -27,7 +29,6 @@ public partial class MainViewModel : ViewModelBase
 {
     public LoginViewModel Login { get; }
     public PanViewModel Baidu { get; }
-    public PanViewModel Quark { get; }
     public DownloadsViewModel Downloads { get; }
     public SettingsViewModel Settings { get; }
 
@@ -40,8 +41,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] private ViewModelBase? _currentPage;
     [ObservableProperty] private bool _isNavBack;
 
-    /// <summary>当前页面对应的登录卡（百度/夸克页才有，其余页为 null）。</summary>
-    [ObservableProperty] private LoginCardViewModel? _loginCard;
+    public bool IsBaiduPage => ReferenceEquals(CurrentPage, Baidu);
 
     /// <summary>登录伪弹窗是否打开。</summary>
     [ObservableProperty] private bool _isLoginPanelOpen;
@@ -70,35 +70,21 @@ public partial class MainViewModel : ViewModelBase
 
         Downloads = new DownloadsViewModel();
         Login = new LoginViewModel();
-        Baidu = new PanViewModel(PanProvider.Baidu, Downloads);
-        Quark = new PanViewModel(PanProvider.Quark, Downloads);
+        Baidu = new PanViewModel(Downloads);
         Settings = new SettingsViewModel();
         FeaturePanel = new FeaturePanelViewModel();
 
-        // 两个网盘用各自的品牌图标（Icons.Brand.cs）；下载与设置用微软 Fluent System Icons（MIT），见 Icons.cs
-        // 品牌图标是单色单形态，选中态由背板强调色与左侧指示条表达，不换图标
         NavItems = new ObservableCollection<NavItem>
         {
-            new() { Title = "百度", Icon = AppIcons.BaiduNetdisk, Page = Baidu },
-            new() { Title = "夸克", Icon = AppIcons.QuarkNetdisk, Page = Quark },
-            new() { Title = "下载", Icon = AppIcons.ArrowDownload, IconFilled = AppIcons.ArrowDownloadFilled, Page = Downloads },
-            new() { Title = "设置", Icon = AppIcons.Settings, IconFilled = AppIcons.SettingsFilled, Page = Settings },
+            new() { Title = Login.Title, ShortTitle = "넷디스크", Icon = AppIcons.BaiduNetdisk, Page = Baidu },
+            new() { Title = "다운로드", Icon = AppIcons.ArrowDownload, IconFilled = AppIcons.ArrowDownloadFilled, Page = Downloads },
+            new() { Title = "설정", Icon = AppIcons.Settings, IconFilled = AppIcons.SettingsFilled, Page = Settings },
         };
         SelectedNav = NavItems[0];
-        NavItems[0].IsCurrent = true;
-        CurrentPage = Baidu;
-        LoginCard = Login.Baidu;
 
-        Login.Baidu.SessionChanged += OnSessionChanged;
-        Login.Quark.SessionChanged += OnSessionChanged;
-        Login.Baidu.LoginSucceeded += OnLoginSucceeded;
-        Login.Quark.LoginSucceeded += OnLoginSucceeded;
-        // 弹窗可见性要跟着两侧 IsDialogOpen 变化通知
+        Login.SessionChanged += OnSessionChanged;
+        Login.LoginSucceeded += OnLoginSucceeded;
         Baidu.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(PanViewModel.IsDialogOpen)) OnPropertyChanged(nameof(IsPanDialogOpen));
-        };
-        Quark.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(PanViewModel.IsDialogOpen)) OnPropertyChanged(nameof(IsPanDialogOpen));
         };
@@ -110,34 +96,32 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>网盘弹窗可见性（null 安全，永远能算出真值——弹窗 Grid 的 IsVisible 直接绑它，别绑 CurrentPan.IsDialogOpen：后者在 CurrentPan=null 时是 UnsetValue，会让 IsVisible 回默认值 true）。</summary>
     public bool IsPanDialogOpen => CurrentPan is { IsDialogOpen: true };
 
-    partial void OnCurrentPageChanged(ViewModelBase? value) => OnPropertyChanged(nameof(CurrentPan));
-
-    partial void OnSelectedNavChanged(NavItem? value)
+    partial void OnCurrentPageChanged(ViewModelBase? value)
     {
-        if (value == null) return;
-        // 切页时收掉另一页可能开着的弹窗
+        OnPropertyChanged(nameof(CurrentPan));
+        OnPropertyChanged(nameof(IsBaiduPage));
+        OnPropertyChanged(nameof(IsPanDialogOpen));
+    }
+
+    partial void OnSelectedNavChanged(NavItem? oldValue, NavItem? newValue)
+    {
+        if (newValue == null) return;
         Baidu.DialogCancelCommand.Execute(null);
-        Quark.DialogCancelCommand.Execute(null);
-        var oldIdx = _selectedNav != null ? NavItems.IndexOf(_selectedNav) : -1;
-        var newIdx = NavItems.IndexOf(value);
+        if (IsLoginPanelOpen) CloseLoginPanel();
+        var oldIdx = oldValue != null ? NavItems.IndexOf(oldValue) : -1;
+        var newIdx = NavItems.IndexOf(newValue);
         IsNavBack = newIdx < oldIdx;
-        foreach (var n in NavItems) n.IsCurrent = n == value;
-        CurrentPage = value.Page;
-        // 顶栏登录按钮跟着页面走：只有百度/夸克页有
-        LoginCard = ReferenceEquals(value.Page, Baidu) ? Login.Baidu
-                  : ReferenceEquals(value.Page, Quark) ? Login.Quark
-                  : null;
-        if (LoginCard is not { IsLoggedIn: true }) IsLoginPanelOpen = false;
+        foreach (var n in NavItems) n.IsCurrent = n == newValue;
+        CurrentPage = newValue.Page;
         if (_suppressPageActivation) return;
-        // 进入网盘页时按需激活
-        if (value.Page is PanViewModel p) _ = p.ActivateAsync();
-        else if (value.Page is DownloadsViewModel d) d.Refresh();
+        if (newValue.Page is PanViewModel p) _ = p.ActivateAsync();
+        else if (newValue.Page is DownloadsViewModel d) d.Refresh();
     }
 
     [RelayCommand]
     private void OpenLoginPanel()
     {
-        if (LoginCard != null) IsLoginPanelOpen = true;
+        if (IsBaiduPage) IsLoginPanelOpen = true;
     }
 
     [RelayCommand]
@@ -147,14 +131,12 @@ public partial class MainViewModel : ViewModelBase
         // 关弹窗必须同时停扫码轮询：只收弹窗会让轮询在看不见的弹窗外继续跑，
         // 二维码过期/登录成功都发生在无人在场的时候。Cancel 只发取消信号，
         // 状态与收尾统一由 StartLoginAsync 的 catch（「已取消」）/finally 处理
-        Login.Baidu.CancelCommand.Execute(null);
-        Login.Quark.CancelCommand.Execute(null);
+        Login.CancelCommand.Execute(null);
     }
 
     private void OnSessionChanged()
     {
-        // 登录成功后把当前网盘页刷出来
-        if (_sessionRestored && CurrentPage is PanViewModel pan) _ = pan.ReloadAsync();
+        if (_sessionRestored) _ = Baidu.ReloadAfterSessionChangeAsync();
     }
 
     /// <summary>本次扫码登录成功 → 收起弹窗（启动时恢复登录态不走这里）。</summary>
@@ -169,22 +151,20 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             // 引擎启动含同步等待 RPC 就绪，放线程池并行，不占 UI 线程
-            _ = System.Threading.Tasks.Task.Run(AppServices.StartDownloads);
-            await Login.InitAsync();
+            _ = StartDownloadsAsync();
+            await Login.RefreshAccountAsync();
             _sessionRestored = true;
-            // 默认停在已登录的网盘页，都没有则停在百度页
-            SelectedNav = Login.Quark.IsLoggedIn && !Login.Baidu.IsLoggedIn ? NavItems[1] : NavItems[0];
 
-            // 自动验收：PANDRE_AUTOCHECK=<页索引> 时启动后直跳该页
-            var auto = System.Environment.GetEnvironmentVariable("PANDRE_AUTOCHECK");
-            if (int.TryParse(auto, out var idx) && idx >= 0 && idx < NavItems.Count)
-                SelectedNav = NavItems[idx];
+            // 기존 자동 검증의 페이지 번호를 유지한다.
+            SelectedNav = Environment.GetEnvironmentVariable("PANDRE_AUTOCHECK") switch
+            {
+                "2" => NavItems[1],
+                "3" => NavItems[2],
+                _ => NavItems[0],
+            };
 
-            // 首次运行没凭据：直接把当前网盘的扫码弹窗弹出来
-            if (LoginCard is { IsLoggedIn: false }) IsLoginPanelOpen = true;
-
-            // 自动验收：PANDRE_LOGINPANEL=1 时强制弹开扫码弹窗
-            if (System.Environment.GetEnvironmentVariable("PANDRE_LOGINPANEL") == "1") IsLoginPanelOpen = true;
+            if ((IsBaiduPage && !Login.IsLoggedIn) || Environment.GetEnvironmentVariable("PANDRE_LOGINPANEL") == "1")
+                IsLoginPanelOpen = true;
         }
         finally
         {
@@ -192,6 +172,15 @@ public partial class MainViewModel : ViewModelBase
             _suppressPageActivation = false;
             if (CurrentPage is PanViewModel current) await current.ActivateAsync();
             else if (CurrentPage is DownloadsViewModel downloads) downloads.Refresh();
+        }
+    }
+
+    private async Task StartDownloadsAsync()
+    {
+        try { await Task.Run(AppServices.StartDownloads); }
+        catch (Exception ex)
+        {
+            InitError = $"다운로드 엔진 시작 실패: {PanException.Describe(ex)}";
         }
     }
 }

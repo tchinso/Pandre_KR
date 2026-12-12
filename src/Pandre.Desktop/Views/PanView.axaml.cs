@@ -1,8 +1,10 @@
+using System;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Pandre.Core;
 using Pandre.Desktop.ViewModels;
 
 namespace Pandre.Desktop.Views;
@@ -14,7 +16,7 @@ public partial class PanView : UserControl
     private async void OnRowDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not PanViewModel vm) return;
-        if (FileList.SelectedItem is FileRowViewModel row && row.File.IsDirectory)
+        if (e.Source is Control { DataContext: FileRowViewModel row } && row.File.IsDirectory)
             await vm.OpenCommand.ExecuteAsync(row);
     }
 
@@ -30,12 +32,19 @@ public partial class PanView : UserControl
         if (DataContext is not PanViewModel vm) return;
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage == null) return;
-        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = "选择要上传的文件",
-            AllowMultiple = true,
-        });
-        var paths = files.Select(f => f.TryGetLocalPath()).Where(p => p != null).Cast<string>().ToArray();
-        if (paths.Length > 0) await vm.UploadFilesAsync(paths);
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "업로드할 파일 선택",
+                AllowMultiple = true,
+            });
+            var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+            if (paths.Length > 0) await vm.UploadFilesAsync(paths);
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"업로드할 파일을 열 수 없습니다: {PanException.Describe(ex)}";
+        }
     }
 }

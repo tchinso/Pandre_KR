@@ -1,7 +1,9 @@
+using System;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Pandre.Core;
 using Pandre.Desktop.ViewModels;
 
 namespace Pandre.Desktop.Views;
@@ -16,14 +18,20 @@ public partial class SettingsView : UserControl
         if (DataContext is not SettingsViewModel vm) return;
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
 
-        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        try
         {
-            Title = "选择下载目录",
-            AllowMultiple = false,
-        });
-
-        var path = folders.FirstOrDefault()?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path)) vm.DownloadDir = path;
+            var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "다운로드 폴더 선택",
+                AllowMultiple = false,
+            });
+            var path = folders.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path)) vm.DownloadDir = path;
+        }
+        catch (Exception ex)
+        {
+            ShowError($"폴더 선택 실패: {PanException.Describe(ex)}");
+        }
     }
 
     /// <summary>用系统默认浏览器打开外部链接（按钮 Tag 决定目标：repo=仓库，author=开发者主页）。</summary>
@@ -38,6 +46,20 @@ public partial class SettingsView : UserControl
         };
         if (url is null) return;
         if (TopLevel.GetTopLevel(this)?.Launcher is not { } launcher) return;
-        await launcher.LaunchUriAsync(new System.Uri(url));
+        try
+        {
+            if (!await launcher.LaunchUriAsync(new Uri(url)))
+                ShowError("브라우저를 열 수 없습니다.");
+        }
+        catch (Exception ex)
+        {
+            ShowError($"브라우저를 열 수 없습니다: {PanException.Describe(ex)}");
+        }
+    }
+
+    private void ShowError(string message)
+    {
+        if (TopLevel.GetTopLevel(this)?.DataContext is MainViewModel vm)
+            vm.InitError = message;
     }
 }

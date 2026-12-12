@@ -7,16 +7,9 @@ namespace Pandre.Core;
 /// <summary>HTTP 与 UA 常量、Cookie 工具。UA 口径来自逆向取证，勿随意改。</summary>
 public static class PanHttp
 {
-    /// <summary>网页浏览器 UA：夸克网页端接口的默认身份。</summary>
+    /// <summary>바이두 웹 API에 사용하는 브라우저 User-Agent입니다.</summary>
     public const string BrowserUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
-
-    /// <summary>
-    /// 夸克桌面客户端 UA：file/download 必须用它，否则服务端按网页身份限 100MB（23018）。
-    /// 取证自 QuarkPanTool v0.0.5（Apache-2.0）与本机实测。
-    /// </summary>
-    public const string QuarkDesktopUa =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
 
     /// <summary>百度下载链（dlink/pcs streaming）要求的 UA。</summary>
     public const string BaiduNetdiskUa = "netdisk";
@@ -24,9 +17,6 @@ public static class PanHttp
     /// <summary>百度网盘客户端 UA：PCS REST 端点（superfile2 上传等）用它，否则服务器断连。</summary>
     public const string BaiduNetdiskClientUa =
         "netdisk;P2SP;3.0.0.8;netdisk;11.12.3;ANG-AN00;android-android;10.0;JSbridge4.4.0;jointBridge;1.1.0;";
-
-    public static readonly string[] QuarkCookieHosts =
-        ["https://pan.quark.cn", "https://drive-pc.quark.cn", "https://uop.quark.cn", "https://quark.cn"];
 
     public static readonly string[] BaiduCookieHosts =
         ["https://pan.baidu.com", "https://baidu.com", "https://d.pcs.baidu.com", "https://c.pcs.baidu.com"];
@@ -64,7 +54,7 @@ public static class PanHttp
             return resp;
         }
 
-        /// <summary>已认识的编码返回 null（不动）；别名归一；其余按 UTF-8（两盘接口实际都是 UTF-8）。</summary>
+        /// <summary>표준 인코딩은 유지하고 알려진 별칭을 정규화합니다. 그 외에는 UTF-8로 읽습니다.</summary>
         private static string? NormalizeCharset(string charset)
         {
             try { Encoding.GetEncoding(charset); return null; }

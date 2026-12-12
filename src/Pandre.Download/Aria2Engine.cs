@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using Pandre.Core;
 
 namespace Pandre.Download;
 
@@ -22,10 +24,16 @@ public sealed class Aria2Engine : IDisposable
     private string _rpcUrl = "";
     private string _secret = "";
     private int _idSeq;
-    private readonly StringBuilder _stderrTail = new();
 
     /// <summary>aria2c 进程是否存活（供调用方做死亡感知与自动重启）。</summary>
-    public bool IsAlive => _proc is { HasExited: false };
+    public bool IsAlive
+    {
+        get
+        {
+            try { return _proc is { HasExited: false }; }
+            catch (InvalidOperationException) { return false; }
+        }
+    }
 
     /// <summary>aria2c.exe 的约定位置：应用目录 assets/windows/aria2c.exe（Desktop 项目负责拷贝到输出目录）。</summary>
     public static string ResolveExePath(string? explicitPath = null)
@@ -33,7 +41,7 @@ public sealed class Aria2Engine : IDisposable
         if (explicitPath != null && File.Exists(explicitPath)) return explicitPath;
         var besideApp = Path.Combine(AppContext.BaseDirectory, "assets", "windows", "aria2c.exe");
         if (File.Exists(besideApp)) return besideApp;
-        throw new FileNotFoundException("找不到 aria2c.exe（约定位置: " + besideApp + "）");
+        throw new PanException($"다운로드 엔진을 찾을 수 없습니다. ({besideApp})");
     }
 
     /// <summary>
@@ -45,25 +53,25 @@ public sealed class Aria2Engine : IDisposable
     {
         if (_proc != null) return;
         var exe = ResolveExePath(exePath);
-        _secret = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
-
         for (var attempt = 1; ; attempt++)
         {
-            _stderrTail.Clear();   // 每次尝试的 stderr 摘要只属本次
+            _secret = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
             var port = FreePort();
             _rpcUrl = $"http://127.0.0.1:{port}/jsonrpc";
-            _proc = SpawnProcess(exe, port, connections, maxConcurrent);
             try
             {
+                _proc = SpawnProcess(exe, port, connections, maxConcurrent);
                 WaitRpcReady();
                 break;
             }
+            catch (Win32Exception ex)
+            {
+                Dispose();
+                throw new PanException($"다운로드 엔진을 실행하지 못했습니다(시스템 오류 코드 {ex.NativeErrorCode}).");
+            }
             catch
             {
-                // 每次失败都必须清掉 _proc：留着会让 Start 的 _proc != null 短路永久跳过重拉，
-                // 兜底启动也只会撞「先 Start()」异常，应用重启前下载彻底不可用
-                _proc.Dispose();
-                _proc = null;
+                Dispose();
                 if (attempt >= 3) throw;
             }
         }
@@ -95,61 +103,52 @@ public sealed class Aria2Engine : IDisposable
         }
 
         var proc = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-        proc.Start();
-        proc.BeginOutputReadLine();   // 丢弃输出，防管道堵死
-        // stderr 留诊断：不堵管道的同时写调试输出，aria2 启动失败/下载错误可查
-        proc.ErrorDataReceived += (_, e) =>
+        proc.Exited += (_, _) => Debug.WriteLine("[aria2] 다운로드 엔진이 종료되었습니다.");
+        try
         {
-            if (e.Data == null) return;
-            Debug.WriteLine("[aria2] " + e.Data);
-            lock (_stderrTail)   // 留尾部 2KB 供启动失败诊断
-            {
-                _stderrTail.AppendLine(e.Data);
-                if (_stderrTail.Length > 2048) _stderrTail.Remove(0, _stderrTail.Length - 2048);
-            }
-        };
-        proc.Exited += (_, _) => Debug.WriteLine("[aria2] 进程退出");   // 死亡感知，重启由 DownloadManager 轮询触发
-        proc.BeginErrorReadLine();
-        return proc;
+            proc.Start();
+            // 서명된 다운로드 주소가 포함될 수 있는 자식 프로세스 출력은 버립니다.
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+            return proc;
+        }
+        catch
+        {
+            StopProcess(proc);
+            throw;
+        }
     }
 
     private void WaitRpcReady()
     {
-        _http?.Dispose();   // 重试路径不再泄漏旧实例
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        var deadline = DateTime.Now.AddSeconds(10);
+        _http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        var deadline = Stopwatch.StartNew();
         for (;;)
         {
             if (_proc!.HasExited)
-            {
-                string tail;
-                lock (_stderrTail) tail = _stderrTail.ToString().Trim();
-                throw new InvalidOperationException(
-                    $"aria2c 启动失败(退出码 {_proc.ExitCode})" + (tail.Length > 0 ? $",stderr 摘要:{tail}" : ""));
-            }
+                throw new PanException($"다운로드 엔진이 시작 중 종료되었습니다(종료 코드 {_proc.ExitCode}).");
             try
             {
                 CallAsync("aria2.getVersion").GetAwaiter().GetResult();
                 break;
             }
-            catch when (DateTime.Now < deadline) { Thread.Sleep(200); }
+            catch when (deadline.Elapsed < TimeSpan.FromSeconds(10)) { Thread.Sleep(200); }
+            catch { throw new PanException("다운로드 엔진을 시작했지만 응답을 받지 못했습니다."); }
         }
     }
 
     private static int FreePort()
     {
-        var l = new TcpListener(IPAddress.Loopback, 0);
+        using var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
-        var port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return port;
+        return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 
     /// <summary>调 aria2 JSON-RPC，自动带 rpc-secret token。</summary>
     public async Task<JsonElement> CallAsync(string method, params object?[] args)
     {
-        if (_http == null) throw new InvalidOperationException("先 Start()");
-        var id = ++_idSeq;
+        var client = _http ?? throw new PanException("다운로드 엔진이 실행 중이 아닙니다.");
+        var id = Interlocked.Increment(ref _idSeq);
         var payload = new
         {
             jsonrpc = "2.0",
@@ -157,26 +156,48 @@ public sealed class Aria2Engine : IDisposable
             method,
             @params = new object?[] { "token:" + _secret }.Concat(args).ToArray(),
         };
-        var resp = await _http.PostAsync(_rpcUrl,
-            new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")).ConfigureAwait(false);
+        using var request = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        using var resp = await client.PostAsync(_rpcUrl, request).ConfigureAwait(false);
         // JsonDocument 用完即须释放；RootElement 是文档内存的视图，返回前克隆成独立副本，
         // 调用方（轮询的按 gid 状态缓存等）长期持有时才不会踩到已释放的文档
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
         var root = doc.RootElement;
         if (root.TryGetProperty("error", out var err))
-            throw new InvalidOperationException($"aria2 {method} 失败: {err.GetProperty("message").GetString()}");
+        {
+            var code = err.TryGetProperty("code", out var value) && value.TryGetInt32(out var n) ? n : 0;
+            var action = method switch
+            {
+                "aria2.addUri" => "다운로드 추가",
+                "aria2.pause" => "다운로드 일시 중지",
+                "aria2.unpause" => "다운로드 재개",
+                "aria2.forceRemove" or "aria2.removeDownloadResult" => "다운로드 제거",
+                _ => "다운로드 엔진 상태 조회",
+            };
+            throw new PanException($"{action}에 실패했습니다(aria2 오류 코드 {code}).");
+        }
         return root.GetProperty("result").Clone();
     }
 
     public void Dispose()
     {
-        try { _http?.Dispose(); } catch { }
-        if (_proc is { HasExited: false })
-        {
-            // 等一拍再收：--auto-save-interval=1 已把进度即时落 .aria2，强杀不再丢最多 60s 进度
-            try { _proc.Kill(); _proc.WaitForExit(3000); } catch { }
-        }
-        _proc?.Dispose();
+        var http = _http;
+        _http = null;
+        http?.Dispose();
+        var proc = _proc;
         _proc = null;
+        if (proc != null) StopProcess(proc);
+    }
+
+    private static void StopProcess(Process proc)
+    {
+        try
+        {
+            if (proc.HasExited) return;
+            proc.Kill();
+            proc.WaitForExit(3000);
+        }
+        catch (InvalidOperationException) { }
+        catch (Win32Exception ex) { Debug.WriteLine($"[aria2] 프로세스 종료 실패. 시스템 오류 코드 {ex.NativeErrorCode}"); }
+        finally { proc.Dispose(); }
     }
 }

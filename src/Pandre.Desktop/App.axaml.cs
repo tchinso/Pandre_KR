@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Pandre.Core;
 using Pandre.Desktop.Services;
 using Pandre.Desktop.ViewModels;
 
@@ -34,7 +35,7 @@ public partial class App : Application
             desktop.Exit += (_, _) =>
             {
                 try { AppServices.Downloads.Dispose(); } catch { }
-                try { AppServices.Baidu.Dispose(); AppServices.Quark.Dispose(); } catch { }
+                try { AppServices.Baidu.Dispose(); } catch { }
             };
         }
         base.OnFrameworkInitializationCompleted();
@@ -54,9 +55,7 @@ public partial class App : Application
         try { await vm.InitAsync(); }
         catch (System.Exception ex)
         {
-            // 启动失败可见化：窗口底部状态条提示（此前只写调试输出，用户看不到）
-            System.Diagnostics.Debug.WriteLine(ex);
-            vm.InitError = "启动初始化失败：" + ex.Message;
+            vm.InitError = $"앱 초기화 실패: {PanException.Describe(ex)}";
         }
     }
 }

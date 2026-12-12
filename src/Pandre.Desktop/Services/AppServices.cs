@@ -4,28 +4,21 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Pandre.Core;
 using Pandre.Core.Baidu;
-using Pandre.Core.Quark;
 using Pandre.Download;
 
 namespace Pandre.Desktop.Services;
 
-/// <summary>应用级服务容器：凭据存储、两家客户端（单例）、下载管理器（单例）。</summary>
+/// <summary>자격 증명, 바이두 넷디스크 클라이언트, 다운로드 관리자에 대한 앱 서비스.</summary>
 public static class AppServices
 {
     public static CredentialStore Credentials { get; } = new();
 
     public static BaiduPanClient Baidu { get; } = new();
 
-    /// <summary>夸克客户端单例；注入断点续传存储（%APPDATA%\Pandre\upload-resume.json，仅服务端上传会话标识，不含 Cookie/凭据）。</summary>
-    public static QuarkPanClient Quark { get; } = new() { UploadResumeStore = new JsonUploadResumeStore(AppDataDirPath) };
-
     public static DownloadManager Downloads { get; } = new();
 
-    /// <summary>设置文件所在目录（%APPDATA%\Pandre）。</summary>
-    public static string AppDataDirPath => Path.GetDirectoryName(SettingsPath)!;
-
     /// <summary>项目仓库地址（关于页跳转用）。</summary>
-    public const string RepositoryUrl = "https://github.com/OMSociety/Pandre";
+    public const string RepositoryUrl = "https://github.com/tchinso/Pandre_KR";
 
     /// <summary>开发者主页地址（关于页跳转用）。</summary>
     public const string AuthorUrl = "https://github.com/OMSociety";
@@ -79,7 +72,7 @@ public static class AppServices
         set { var s = LoadSettings(); s.CloseBehavior = value == "exit" ? "exit" : "tray"; SaveSettings(s); }
     }
 
-    // ===== 功能开关（全局：百度与夸克同时生效） =====
+    // 기능별 표시 설정
     /// <summary>功能开关变化后通知各页面刷新可见性。设置页改动时触发。</summary>
     public static event Action? FeatureFlagsChanged;
 
@@ -141,7 +134,7 @@ public static class AppServices
             {
                 // 坏文件按默认值继续跑；提示经 SettingsFailure 送主界面状态条。
                 // 事件在锁外触发：订阅方若再进设置属性读值，不会撞上本锁
-                failure = "设置读取失败，本次运行使用默认设置：" + ex.Message;
+                failure = $"설정을 읽을 수 없어 기본값을 사용합니다: {PanException.Describe(ex)}";
                 _settingsCache = new Settings();
             }
         }
@@ -151,16 +144,30 @@ public static class AppServices
 
     private static void SaveSettings(Settings s)
     {
-        _settingsCache = s;
+        string? temporary = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(s));
+            lock (_settingsGate)
+            {
+                var destination = SettingsPath;
+                var directory = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                temporary = Path.Combine(directory.FullName, Path.GetRandomFileName());
+                File.WriteAllText(temporary, JsonSerializer.Serialize(s));
+                File.Move(temporary, destination, overwrite: true);
+            }
         }
         catch (Exception ex)
         {
-            // 写不进（目录只读/磁盘满等）：本次改动只在内存生效、不会落盘，经 SettingsFailure 送主界面状态条提示
-            SettingsFailure?.Invoke("设置保存失败，重启后会回到本次改动前的状态：" + ex.Message);
+            SettingsFailure?.Invoke($"설정 저장 실패: {PanException.Describe(ex)}");
+        }
+        finally
+        {
+            if (temporary != null)
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -207,16 +214,12 @@ public static class AppServices
     }
 
     /// <summary>启动 aria2 下载引擎（幂等）。aria2 缺失/启动失败不阻断登录恢复；下载时引擎会报具体原因。</summary>
-    public static void StartDownloads()
-    {
-        try { Downloads.Start(DefaultAria2Path(), Aria2Connections, Aria2MaxConcurrent); }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("aria2 启动失败: " + ex.Message); }
-    }
+    public static void StartDownloads() => Downloads.Start(DefaultAria2Path(), Aria2Connections, Aria2MaxConcurrent);
 
     public static async Task SaveCredentialAsync(PanCredential cred)
     {
         await Credentials.SaveAsync(cred);
-        if (cred.Provider == PanProvider.Baidu) Baidu.Attach(cred); else Quark.Attach(cred);
+        Baidu.Attach(cred);
     }
 
     private static string? DefaultAria2Path()

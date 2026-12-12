@@ -7,74 +7,80 @@
   <Grid RowDefinitions="Auto,Auto,Auto,*">
     <!-- 工具栏 -->
     <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="0,0,0,8">
-      <Button Grid.Column="0" Classes="icon-btn" Command="{Binding UpCommand}" IsEnabled="{Binding CanGoUp}" Margin="0,0,8,0">
+      <Button Grid.Column="0" Classes="icon-btn" Command="{Binding UpCommand}" IsEnabled="{Binding CanGoUp}"
+              Margin="0,0,8,0" ToolTip.Tip="상위 폴더" AutomationProperties.Name="상위 폴더">
         <PathIcon Data="{x:Static local:AppIcons.FolderArrowUp}" Width="17" Height="17"/>
       </Button>
-      <Button Grid.Column="1" Classes="icon-btn" Command="{Binding RefreshCommand}" Margin="0,0,8,0">
+      <Button Grid.Column="1" Classes="icon-btn" Command="{Binding RefreshCommand}" Margin="0,0,8,0"
+              ToolTip.Tip="새로 고침" AutomationProperties.Name="새로 고침">
         <PathIcon Data="{x:Static local:AppIcons.ArrowSyncCircle}" Width="17" Height="17"/>
       </Button>
-      <TextBox Grid.Column="2" Text="{Binding SearchText}" PlaceholderText="搜索当前网盘…" Margin="0,0,8,0"
+      <TextBox Grid.Column="2" Text="{Binding SearchText}" PlaceholderText="넷디스크에서 검색…" Margin="0,0,8,0"
                KeyDown="OnSearchKeyDown"/>
-      <Button Grid.Column="3" Content="搜索" Command="{Binding SearchCommand}" Margin="0,0,8,0"/>
-      <Button Grid.Column="4" Classes="primary" Content="下载选中" Command="{Binding DownloadSelectedCommand}"/>
+      <Button Grid.Column="3" Content="검색" Command="{Binding SearchCommand}" Margin="0,0,8,0"/>
+      <Button Grid.Column="4" Classes="primary" Content="선택 항목 다운로드" Command="{Binding DownloadSelectedCommand}"
+              IsEnabled="{Binding CanDownloadSelection}"/>
     </Grid>
     <!-- P2 操作行 -->
     <WrapPanel Grid.Row="1" Margin="0,0,0,8">
-      <Button Margin="0,0,8,0" Click="OnUploadClick" IsEnabled="{Binding !IsUploading}" ToolTip.Tip="上传本地文件到当前目录">
+      <Button Margin="0,0,8,0" Click="OnUploadClick" IsEnabled="{Binding !IsUploading}" ToolTip.Tip="현재 폴더에 파일 업로드">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.ArrowUpload}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="上传" VerticalAlignment="Center"/>
+          <TextBlock Text="업로드" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding NewFolderCommand}" ToolTip.Tip="在当前目录新建文件夹">
+      <Button Margin="0,0,8,0" Command="{Binding NewFolderCommand}" ToolTip.Tip="현재 폴더에 하위 폴더 만들기">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.FolderAdd}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="新建文件夹" VerticalAlignment="Center"/>
+          <TextBlock Text="새 폴더" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding SaveShareCommand}" IsVisible="{Binding ShowSaveShareButton}" ToolTip.Tip="转存外部分享链接到当前目录">
+      <Button Margin="0,0,8,0" Command="{Binding SaveShareCommand}" IsVisible="{Binding ShowSaveShareButton}" ToolTip.Tip="공유받은 파일을 현재 폴더에 저장">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.Add}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="转存" VerticalAlignment="Center"/>
+          <TextBlock Text="공유 저장" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding OfflineDownloadCommand}" IsVisible="{Binding ShowOfflineDownloadButton}" ToolTip.Tip="百度离线下载（magnet/ed2k）">
+      <Button Margin="0,0,8,0" Command="{Binding OfflineDownloadCommand}" IsVisible="{Binding ShowOfflineDownloadButton}" ToolTip.Tip="마그넷 또는 eD2k 링크를 클라우드에서 다운로드">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.CloudArrowDown}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="离线下载" VerticalAlignment="Center"/>
+          <TextBlock Text="오프라인 다운로드" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding ShareManageCommand}" IsVisible="{Binding ShowShareManageButton}" ToolTip.Tip="管理我的分享（列表/复制/取消）">
+      <Button Margin="0,0,8,0" Command="{Binding ShareManageCommand}" IsVisible="{Binding ShowShareManageButton}" ToolTip.Tip="내 공유 링크 확인, 복사 및 해제">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.Share}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="分享管理" VerticalAlignment="Center"/>
+          <TextBlock Text="공유 관리" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding ShareSelectedCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="为选中项创建分享链接（有效期可选）">
+      <Button Margin="0,0,8,0" Command="{Binding ShareSelectedCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="선택한 항목의 공유 링크 만들기">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.Share}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="分享" VerticalAlignment="Center"/>
+          <TextBlock Text="공유" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Margin="0,0,8,0" Command="{Binding RenameSelectedCommand}" IsEnabled="{Binding HasSingleSelection}" ToolTip.Tip="重命名选中项">
+      <Button Margin="0,0,8,0" Command="{Binding RenameSelectedCommand}" IsEnabled="{Binding HasSingleSelection}" ToolTip.Tip="선택한 항목의 이름 변경">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.Edit}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="重命名" VerticalAlignment="Center"/>
+          <TextBlock Text="이름 변경" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Button Command="{Binding DeleteSelectedCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="删除选中项（进回收站）">
+      <Button Command="{Binding DeleteSelectedCommand}" IsEnabled="{Binding HasSelection}" ToolTip.Tip="선택한 항목을 휴지통으로 이동">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.Delete}" Width="15" Height="15" VerticalAlignment="Center"/>
-          <TextBlock Text="删除" VerticalAlignment="Center"/>
+          <TextBlock Text="삭제" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
     </WrapPanel>
     <!-- 路径 + 状态 + 上传进度 -->
-    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-      <TextBlock Grid.Column="0" Classes="secondary" Text="{Binding PathText}" VerticalAlignment="Center"/>
+    <Grid Grid.Row="2" ColumnDefinitions="2*,3*" Margin="0,0,0,8">
+      <TextBlock Grid.Column="0" Classes="secondary" Text="{Binding PathText}" VerticalAlignment="Center"
+                 TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
       <TextBlock Grid.Column="1" Classes="secondary" VerticalAlignment="Center" Text="{Binding StatusMessage}"
+                 TextWrapping="Wrap" TextAlignment="Right"
                  IsVisible="{Binding !IsUploading}"/>
       <TextBlock Grid.Column="1" Classes="secondary" VerticalAlignment="Center" Text="{Binding UploadProgressText}"
+                 TextWrapping="Wrap" TextAlignment="Right"
                  IsVisible="{Binding IsUploading}"/>
     </Grid>
     <!-- 文件行列表（Ctrl/Shift 多选） -->

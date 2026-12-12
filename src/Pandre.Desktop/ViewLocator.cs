@@ -27,7 +27,7 @@ public class ViewLocator : IDataTemplate
             return (Control)Activator.CreateInstance(type)!;
         }
         
-        return new TextBlock { Text = "未找到视图：" + name };
+        return new TextBlock { Text = "화면을 찾을 수 없습니다: " + name };
     }
 
     public bool Match(object? data)

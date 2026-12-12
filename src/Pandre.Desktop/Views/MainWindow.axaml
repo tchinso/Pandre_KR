@@ -7,7 +7,7 @@
         mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
         x:Class="Pandre.Desktop.Views.MainWindow"
         x:DataType="vm:MainViewModel"
-        Title="盘多录 Pandre"
+        Title="Pandre"
         Width="1100" Height="700"
         MinWidth="900" MinHeight="600"
         Icon="/Assets/pandre.ico"
@@ -39,7 +39,7 @@
                     <PathIcon Width="20" Height="20" HorizontalAlignment="Center"
                               Foreground="{DynamicResource TextPrimaryBrush}"
                               Data="{Binding CurrentIcon}"/>
-                    <TextBlock Text="{Binding Title}" FontSize="12" HorizontalAlignment="Center"
+                    <TextBlock Text="{Binding SidebarTitle}" FontSize="12" HorizontalAlignment="Center"
                                Foreground="{DynamicResource TextPrimaryBrush}"/>
                   </StackPanel>
                 </Border>
@@ -62,10 +62,10 @@
     <!-- 窗口按钮自绘：装饰层 WindowDecorations=BorderOnly 只画边框与缩放 -->
     <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
                 HorizontalAlignment="Right" VerticalAlignment="Stretch">
-      <Button Classes="caption" Click="OnMinimizeClick" ToolTip.Tip="最小化">
+      <Button Classes="caption" Click="OnMinimizeClick" ToolTip.Tip="최소화">
         <Rectangle Width="10" Height="1" Fill="{DynamicResource TextPrimaryBrush}"/>
       </Button>
-      <Button Classes="caption" Click="OnMaximizeClick" ToolTip.Tip="最大化 / 还原">
+      <Button Classes="caption" Click="OnMaximizeClick" ToolTip.Tip="최대화 / 복원">
         <Grid Width="10" Height="10">
           <Rectangle x:Name="MaxIcon" Width="10" Height="10" StrokeThickness="1"
                      Stroke="{DynamicResource TextPrimaryBrush}" Fill="Transparent"/>
@@ -78,7 +78,7 @@
           </Grid>
         </Grid>
       </Button>
-      <Button Classes="caption caption-close" Click="OnCloseClick" ToolTip.Tip="关闭">
+      <Button Classes="caption caption-close" Click="OnCloseClick" ToolTip.Tip="닫기">
         <PathIcon Data="{x:Static local:AppIcons.Dismiss}" Width="12" Height="12"/>
       </Button>
     </StackPanel>
@@ -89,11 +89,11 @@
           <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
             <TextBlock Grid.Column="0" Classes="title" Text="{Binding SelectedNav.Title}" VerticalAlignment="Center"/>
             <Button Grid.Column="1" Command="{Binding OpenLoginPanelCommand}"
-                    IsVisible="{Binding LoginCard, Converter={x:Static ObjectConverters.IsNotNull}}"
-                    Padding="12,5" VerticalAlignment="Center" ToolTip.Tip="扫码登录 / 查看账号">
+                    IsVisible="{Binding IsBaiduPage}"
+                    Padding="12,5" VerticalAlignment="Center" ToolTip.Tip="QR 로그인 / 계정 보기">
               <StackPanel Orientation="Horizontal" Spacing="6">
-                <PathIcon Data="{Binding LoginCard.Icon}" Width="14" Height="14"/>
-                <TextBlock Text="{Binding LoginCard.ButtonText}" FontSize="12"/>
+                <PathIcon Data="{x:Static local:AppIcons.BaiduNetdisk}" Width="14" Height="14"/>
+                <TextBlock Text="{Binding Login.ButtonText}" FontSize="12" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
               </StackPanel>
             </Button>
           </Grid>
@@ -143,9 +143,9 @@
                       </StackPanel>
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                   VerticalAlignment="Center">
-                        <Button Content="复制" Click="OnCopyShareLinkClick" ToolTip.Tip="复制分享链接"/>
+                        <Button Content="복사" Click="OnCopyShareLinkClick" ToolTip.Tip="공유 링크 복사"/>
                         <Button Content="{Binding CancelText}" Command="{Binding CancelShareCommand}"
-                                ToolTip.Tip="取消这条分享（点两次确认）"/>
+                                ToolTip.Tip="공유 해제 (두 번 눌러 확인)"/>
                       </StackPanel>
                     </Grid>
                   </Border>
@@ -154,9 +154,9 @@
             </ItemsControl>
           </ScrollViewer>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-            <Button Content="复制" IsVisible="{Binding DialogHasText}" Click="OnCopyPanDialogTextClick"/>
-            <Button Content="取消" Command="{Binding DialogCancelCommand}"/>
-            <Button Classes="primary" Content="确定" Command="{Binding DialogConfirmCommand}"
+            <Button Content="복사" IsVisible="{Binding DialogHasText}" Click="OnCopyPanDialogTextClick"/>
+            <Button Content="취소" Command="{Binding DialogCancelCommand}"/>
+            <Button Classes="primary" Content="확인" Command="{Binding DialogConfirmCommand}"
                     IsVisible="{Binding DialogHasConfirm}"/>
           </StackPanel>
         </StackPanel>
@@ -172,11 +172,11 @@
               Padding="20" DataContext="{Binding FeaturePanel}" x:DataType="vm:FeaturePanelViewModel">
         <Grid RowDefinitions="Auto,*,Auto">
           <Grid Grid.Row="0" ColumnDefinitions="Auto,*">
-            <Button Grid.Column="0" Classes="icon-btn" Click="OnCloseFeaturePanelClick" ToolTip.Tip="返回">
+            <Button Grid.Column="0" Classes="icon-btn" Click="OnCloseFeaturePanelClick" ToolTip.Tip="뒤로">
               <PathIcon Data="{x:Static local:AppIcons.ArrowLeft}" Width="16" Height="16"/>
             </Button>
             <TextBlock Grid.Column="1" Classes="card-title" Margin="9,0,0,0" VerticalAlignment="Center"
-                       Text="功能开关"/>
+                       Text="기능 표시"/>
           </Grid>
 
           <ScrollViewer Grid.Row="1" Margin="0,14,0,0">
@@ -196,7 +196,7 @@
           </ScrollViewer>
 
           <TextBlock Grid.Row="2" Classes="secondary" Margin="0,14,0,0" TextWrapping="Wrap"
-                     Text="改动立即生效并保存。开关对百度网盘与夸克网盘同时起作用。"/>
+                     Text="변경 사항은 즉시 적용되고 저장됩니다."/>
         </Grid>
       </Border>
     </Grid>
@@ -207,7 +207,7 @@
           IsVisible="{Binding IsLoginPanelOpen}"
           PointerPressed="OnOverlayPointerPressed">
       <Border Classes="dialog" Width="380" HorizontalAlignment="Center" VerticalAlignment="Center"
-              DataContext="{Binding LoginCard}" x:DataType="vm:LoginCardViewModel">
+              DataContext="{Binding Login}" x:DataType="vm:LoginViewModel">
         <Grid RowDefinitions="Auto,Auto,Auto">
           <!-- 标题行 -->
           <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto">
@@ -215,14 +215,14 @@
                       Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="1" Classes="card-title" Margin="9,0,0,0" VerticalAlignment="Center"
                        Text="{Binding Title}"/>
-            <Button Grid.Column="2" Classes="icon-btn" Click="OnCloseLoginPanelClick" ToolTip.Tip="关闭">
+            <Button Grid.Column="2" Classes="icon-btn" Click="OnCloseLoginPanelClick" ToolTip.Tip="닫기">
               <PathIcon Data="{x:Static local:AppIcons.Dismiss}" Width="11" Height="11"/>
             </Button>
           </Grid>
 
           <!-- 内容 -->
           <StackPanel Grid.Row="1" Spacing="12" Margin="0,14,0,0">
-            <TextBlock Classes="secondary" Text="{Binding ScanHint}"
+            <TextBlock Classes="secondary" Text="{Binding ScanHint}" TextWrapping="Wrap"
                        IsVisible="{Binding !IsLoggedIn}"/>
             <Border Classes="qr-frame" Width="216" Height="216" HorizontalAlignment="Center"
                     IsVisible="{Binding ShowQr}">
@@ -236,13 +236,13 @@
           <!-- 操作 -->
           <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="10"
                       HorizontalAlignment="Center" Margin="0,16,0,0">
-            <Button Classes="primary" Content="扫码登录" Command="{Binding StartLoginCommand}"
+            <Button Classes="primary" Content="QR 로그인" Command="{Binding StartLoginCommand}"
                     IsEnabled="{Binding !IsBusy}" IsVisible="{Binding !IsLoggedIn}"/>
-            <Button Content="取消" Command="{Binding CancelCommand}"
+            <Button Content="취소" Command="{Binding CancelCommand}"
                     IsVisible="{Binding IsBusy}"/>
-            <Button Content="关闭" Click="OnCloseLoginPanelClick"
+            <Button Content="닫기" Click="OnCloseLoginPanelClick"
                     IsVisible="{Binding !IsBusy}"/>
-            <Button Content="退出登录" Command="{Binding LogoutCommand}"
+            <Button Content="로그아웃" Command="{Binding LogoutCommand}"
                     IsVisible="{Binding IsLoggedIn}"/>
           </StackPanel>
         </Grid>

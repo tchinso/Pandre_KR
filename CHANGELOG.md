@@ -1,11 +1,10 @@
-# Changelog
+# 변경 기록
 
-本项目的更改记录在此文件。
+형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/), 버전은 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다.
 
-All notable changes to this project are documented in this file.
+## 미출시
 
-格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；
-版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+- 바이두 넷디스크 전용으로 전환하고, 앱과 설치 프로그램을 한국어로 제공.
+- 로컬 폴더 구조를 유지하는 폴더 다운로드 추가.
+- .NET 10 SDK, Avalonia 및 ProtectedData 업데이트.
+- 다운로드 엔진의 오류 복구와 파일 작업의 상태 처리 개선.

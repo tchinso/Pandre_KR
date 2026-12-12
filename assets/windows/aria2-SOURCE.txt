@@ -1,0 +1,7 @@
+aria2 1.37.0 (Windows x64 build 1)
+
+공식 Windows 배포본과 대응 소스 코드는 아래 릴리스에서 받을 수 있습니다.
+The official Windows binary and corresponding source are available here:
+https://github.com/aria2/aria2/releases/tag/release-1.37.0
+
+라이선스 / License: aria2-COPYING.txt

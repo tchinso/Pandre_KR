@@ -41,12 +41,12 @@ public partial class DownloadRowViewModel : ViewModelBase
             ? $"{Fmt.Size(t.CompletedBytes)} / {Fmt.Size(t.TotalBytes)}" : "";
         StatusText = t.Status switch
         {
-            DownloadStatus.Queued => "排队",
-            DownloadStatus.Downloading => "下载中",
-            DownloadStatus.Paused => "已暂停",
-            DownloadStatus.Complete => "完成",
-            DownloadStatus.Error => "出错" + (t.ErrorMessage != null ? $"：{t.ErrorMessage}" : ""),
-            DownloadStatus.Removed => "已移除",
+            DownloadStatus.Queued => "대기 중",
+            DownloadStatus.Downloading => "다운로드 중",
+            DownloadStatus.Paused => "일시 중지",
+            DownloadStatus.Complete => "완료",
+            DownloadStatus.Error => t.ErrorMessage is { } message ? $"오류: {message}" : "오류",
+            DownloadStatus.Removed => "제거됨",
             _ => "",
         };
         CanPause = t.Status is DownloadStatus.Downloading or DownloadStatus.Queued;
@@ -73,15 +73,15 @@ public sealed class OfflineTaskRowViewModel : ViewModelBase
         ? $"{Fmt.Size(Task.FinishedBytes)} / {Fmt.Size(Task.SizeBytes)}" : "";
     public string StatusText => Task.Status switch
     {
-        0 => "完成",
-        1 => "下载中",
-        2 => "系统错误",
-        3 => "资源不存在",
-        4 => "下载超时",
-        5 => "失败",
-        6 => "空间不足",
-        7 => "已取消",
-        _ => $"未知({Task.Status})",
+        0 => "완료",
+        1 => "다운로드 중",
+        2 => "시스템 오류",
+        3 => "파일을 찾을 수 없음",
+        4 => "다운로드 시간 초과",
+        5 => "실패",
+        6 => "저장 공간 부족",
+        7 => "취소됨",
+        _ => $"알 수 없는 상태 ({Task.Status})",
     };
 }
 
@@ -109,7 +109,7 @@ public partial class DownloadsViewModel : ViewModelBase
     [ObservableProperty] private bool _isMultiSelect;
 
     /// <summary>批量条上的「已选 N 项」。</summary>
-    public string SelectedCountText => $"已选 {Rows.Count(r => r.IsSelected)} 项";
+    public string SelectedCountText => $"{Rows.Count(r => r.IsSelected)}개 선택";
 
     partial void OnDownloadDirChanged(string value) => AppServices.DownloadDir = value;
 
@@ -170,17 +170,16 @@ public partial class DownloadsViewModel : ViewModelBase
     [RelayCommand]
     private async System.Threading.Tasks.Task RefreshOfflineAsync()
     {
-        SetStatus("正在获取云端任务…");
+        SetStatus("클라우드 작업을 불러오는 중…");
         try
         {
             var tasks = await AppServices.Baidu.ListOfflineTasksAsync();
             OfflineRows.Clear();
             foreach (var t in tasks) OfflineRows.Add(new OfflineTaskRowViewModel(t));
             OfflineLoaded = true;
-            SetStatus(tasks.Count == 0 ? "云端暂无离线下载任务" : $"云端共 {tasks.Count} 个任务");
+            SetStatus(tasks.Count == 0 ? "클라우드에 오프라인 다운로드 작업이 없습니다." : $"클라우드 작업 {tasks.Count}개");
         }
-        catch (PanException ex) { SetStatus($"获取云端任务失败：{ex.Message}", sticky: true); }
-        catch (Exception ex) { SetStatus($"获取云端任务异常：{ex.Message}", sticky: true); }
+        catch (Exception ex) { SetStatus($"클라우드 작업을 불러올 수 없습니다: {PanException.Describe(ex)}", sticky: true); }
     }
 
     private void OnTaskUpdated(DownloadTask t)
@@ -207,14 +206,14 @@ public partial class DownloadsViewModel : ViewModelBase
     {
         if (row == null) return;
         try { await AppServices.Downloads.PauseAsync(row.Task); row.Refresh(); }
-        catch (Exception ex) { SetStatus($"暂停失败：{ex.Message}", sticky: true); }
+        catch (Exception ex) { SetStatus($"일시 중지 실패: {PanException.Describe(ex)}", sticky: true); }
     }
 
     [RelayCommand] private async System.Threading.Tasks.Task ResumeAsync(DownloadRowViewModel? row)
     {
         if (row == null) return;
         try { await AppServices.Downloads.ResumeAsync(row.Task); row.Refresh(); }
-        catch (Exception ex) { SetStatus($"继续失败：{ex.Message}", sticky: true); }
+        catch (Exception ex) { SetStatus($"다시 시작 실패: {PanException.Describe(ex)}", sticky: true); }
     }
 
     [RelayCommand] private async System.Threading.Tasks.Task RemoveAsync(DownloadRowViewModel? row)
@@ -233,10 +232,10 @@ public partial class DownloadsViewModel : ViewModelBase
             Rows.Remove(row);
             OnPropertyChanged(nameof(SelectedCountText));
             SetStatus(row.IsComplete
-                ? (deleteLocalFiles ? "已移除，并删除了本地文件" : "已从列表移除")
-                : "已删除任务与过程文件");
+                ? (deleteLocalFiles ? "작업을 제거하고 로컬 파일을 삭제했습니다." : "목록에서 제거했습니다.")
+                : "작업과 미완료 파일을 삭제했습니다.");
         }
-        catch (Exception ex) { SetStatus($"移除失败：{ex.Message}", sticky: true); }
+        catch (Exception ex) { SetStatus($"제거 실패: {PanException.Describe(ex)}", sticky: true); }
     }
 
     [RelayCommand] private void SelectAll() { foreach (var r in Rows) r.IsSelected = true; }
@@ -252,7 +251,7 @@ public partial class DownloadsViewModel : ViewModelBase
     private async System.Threading.Tasks.Task RemoveSelectedAsync(bool deleteLocalFiles)
     {
         var selected = Rows.Where(r => r.IsSelected).ToList();
-        if (selected.Count == 0) { SetStatus("没有勾选任何任务"); return; }
+        if (selected.Count == 0) { SetStatus("선택한 작업이 없습니다."); return; }
         var done = 0; var failed = 0;
         foreach (var row in selected)
         {
@@ -265,12 +264,12 @@ public partial class DownloadsViewModel : ViewModelBase
             catch { failed++; }
         }
         IsMultiSelect = false;   // 批量操作完退出多选，顺带清空勾选
-        SetStatus(failed == 0 ? $"已删除 {done} 项" : $"已删除 {done} 项，{failed} 项失败");
+        SetStatus(failed == 0 ? $"{done}개 삭제" : $"{done}개 삭제, {failed}개 실패");
     }
 
     [RelayCommand] private void OpenDir()
     {
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppServices.DownloadDir) { UseShellExecute = true }); }
-        catch (Exception ex) { SetStatus($"无法打开下载目录：{ex.Message}", sticky: true); }
+        catch (Exception ex) { SetStatus($"다운로드 폴더를 열 수 없습니다: {PanException.Describe(ex)}", sticky: true); }
     }
 }

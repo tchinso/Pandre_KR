@@ -1,13 +1,13 @@
+using System.Text.Json;
+
 namespace Pandre.Core;
 
-/// <summary>网盘提供方。</summary>
 public enum PanProvider
 {
-    Baidu,
-    Quark,
+    Baidu = 0,
 }
 
-/// <summary>统一的文件/目录模型。Id：百度=fs_id，夸克=fid；Path：全路径（百度按路径导航，夸克仅展示）。</summary>
+/// <summary>바이두 넷디스크 파일 또는 폴더. Id는 서버의 fs_id이고 Path는 전체 경로입니다.</summary>
 public sealed record PanFile(
     string Id,
     string Path,
@@ -32,18 +32,29 @@ public sealed record PanDownloadLink(
     IReadOnlyDictionary<string, string> Headers,
     DateTimeOffset ExpiresAt);
 
-/// <summary>网盘业务异常。Code 为服务端业务码（如百度 errno、夸克 code）。</summary>
+/// <summary>바이두 넷디스크 오류. Code는 서버가 반환한 오류 코드입니다.</summary>
 public sealed class PanException(string message, long? code = null) : Exception(message)
 {
     public long? Code { get; } = code;
 
     /// <summary>
-    /// 是否为登录态失效（百度 errno=-6/110；夸克 code 401/31001/31004/31007，抛出点已把 code 放进 Code）。
-    /// 百度转存链路把 errno=-4 也按登录态失效处理（转存分支有显式 -4 判定），本属性有意不收编 -4：
-    /// -4 在各端点的语义未逐一证实、真网探针也未能触发，收进全局判定会把含义未知的 -4
-    /// 一律升级为「清凭据+登出」级处理；两处口径的现状差异由转存路径的显式 -4 分支兜住。
+    /// 로그인 만료를 의미하는 공통 오류 코드입니다. 공유 저장에서의 -4는 해당 단계에서 따로 처리합니다.
     /// </summary>
-    public bool IsAuthExpired => Code is -6 or 110 or 401 or 31001 or 31004 or 31007;
+    public bool IsAuthExpired => Code is -6 or 110;
+
+    public static string Describe(Exception error) => error switch
+    {
+        PanException serverError => serverError.Message,
+        HttpRequestException { StatusCode: { } status } => $"서버 요청에 실패했습니다(HTTP {(int)status}).",
+        HttpRequestException => "서버에 연결할 수 없습니다. 네트워크 연결을 확인해 주세요.",
+        OperationCanceledException => "요청이 취소되었거나 응답 시간이 초과되었습니다.",
+        JsonException or KeyNotFoundException => "서버 응답 형식이 올바르지 않습니다.",
+        FileNotFoundException => "로컬 파일을 찾을 수 없습니다.",
+        DirectoryNotFoundException => "로컬 폴더를 찾을 수 없습니다.",
+        UnauthorizedAccessException => "파일이나 폴더에 접근할 권한이 없습니다.",
+        IOException => "파일을 읽거나 쓸 수 없습니다.",
+        _ => "처리 중 오류가 발생했습니다.",
+    };
 }
 
 /// <summary>扫码登录状态机。</summary>
@@ -56,8 +67,8 @@ public enum QrLoginState
     Failed,
 }
 
-/// <summary>二维码载荷：百度给服务端图片字节；夸克给文本（由 UI 渲染）。</summary>
-public sealed record QrCodePayload(byte[]? ImagePng, string? Text, string Hint);
+/// <summary>QR 코드 이미지와 스캔 안내입니다.</summary>
+public sealed record QrCodePayload(byte[] ImagePng, string Hint);
 
 // ============ P2：管理与分享 ============
 
@@ -82,9 +93,9 @@ public sealed record PanShare(
 public sealed record PanShareOptions(
     IReadOnlyList<PanFile> Files,
     string Title,
-    /// <summary>有效期：0=永久（百度 period=0）；夸克 expired_type=1。</summary>
+    /// <summary>유효 기간(일). 0이면 영구입니다.</summary>
     int ExpireDays,
-    /// <summary>4 位提取码；null=公开链接（夸克 url_type=1）。</summary>
+    /// <summary>4자리 공유 암호. 지정하지 않으면 임의로 생성합니다.</summary>
     string? Passcode);
 
 /// <summary>离线下载任务。</summary>

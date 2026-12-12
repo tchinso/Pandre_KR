@@ -8,30 +8,30 @@
     <!-- 工具栏 -->
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,10">
       <TextBlock Grid.Column="0" Classes="secondary" VerticalAlignment="Center"
-                 Text="{Binding DownloadDir, StringFormat='保存到：{0}'}" TextTrimming="CharacterEllipsis"/>
+                 Text="{Binding DownloadDir, StringFormat='저장 위치: {0}'}" TextTrimming="CharacterEllipsis"/>
       <ToggleButton Grid.Column="1" IsChecked="{Binding IsMultiSelect}" Margin="0,0,8,0"
-                    ToolTip.Tip="勾选多个任务，批量删除">多选</ToggleButton>
+                    ToolTip.Tip="여러 작업을 선택하여 삭제">다중 선택</ToggleButton>
       <Button Grid.Column="2" Command="{Binding OpenDirCommand}">
         <StackPanel Orientation="Horizontal" Spacing="6">
           <PathIcon Data="{x:Static local:AppIcons.FolderOpen}" Width="15" Height="15"/>
-          <TextBlock Text="打开目录" VerticalAlignment="Center"/>
+          <TextBlock Text="폴더 열기" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
     </Grid>
     <!-- 多选模式的批量条 -->
     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10"
                 IsVisible="{Binding IsMultiSelect}">
-      <Button Command="{Binding SelectAllCommand}">全选</Button>
-      <Button Command="{Binding ClearSelectionCommand}">清空</Button>
+      <Button Command="{Binding SelectAllCommand}">모두 선택</Button>
+      <Button Command="{Binding ClearSelectionCommand}">선택 해제</Button>
       <TextBlock Classes="secondary" VerticalAlignment="Center" Text="{Binding SelectedCountText}"/>
       <Button>
         <Button.Flyout>
           <MenuFlyout>
-            <MenuItem Header="仅移除记录（保留本地文件）" Command="{Binding RemoveSelectedKeepFilesCommand}"/>
-            <MenuItem Header="移除并删除本地文件" Command="{Binding RemoveSelectedWithFilesCommand}"/>
+            <MenuItem Header="기록만 제거 (파일 유지)" Command="{Binding RemoveSelectedKeepFilesCommand}"/>
+            <MenuItem Header="기록과 로컬 파일 삭제" Command="{Binding RemoveSelectedWithFilesCommand}"/>
           </MenuFlyout>
         </Button.Flyout>
-        删除选中
+        선택 항목 삭제
       </Button>
     </StackPanel>
     <!-- 下载行列表 + 云端离线任务 -->
@@ -53,33 +53,35 @@
                       <ProgressBar Grid.Column="0" Value="{Binding Progress}" Maximum="100" Margin="0,0,10,0" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="1" Classes="tertiary" Text="{Binding SizeText}" VerticalAlignment="Center"/>
                     </Grid>
-                    <TextBlock Classes="tertiary" Margin="0,3,0,0">
+                    <TextBlock Classes="tertiary" Margin="0,3,0,0" TextWrapping="Wrap">
                       <Run Text="{Binding StatusText}"/><Run Text="  "/><Run Text="{Binding SpeedText}"/>
                     </TextBlock>
                   </StackPanel>
                   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" Margin="14,0,0,0" VerticalAlignment="Center">
                     <Button Classes="icon-btn" IsVisible="{Binding CanPause}"
+                            ToolTip.Tip="일시 중지" AutomationProperties.Name="일시 중지"
                             Command="{Binding $parent[ListBox].((vm:DownloadsViewModel)DataContext).PauseCommand}"
                             CommandParameter="{Binding}">
                       <PathIcon Data="{x:Static local:AppIcons.Pause}" Width="14" Height="14"/>
                     </Button>
                     <Button Classes="icon-btn" IsVisible="{Binding CanResume}"
+                            ToolTip.Tip="계속" AutomationProperties.Name="계속"
                             Command="{Binding $parent[ListBox].((vm:DownloadsViewModel)DataContext).ResumeCommand}"
                             CommandParameter="{Binding}">
                       <PathIcon Data="{x:Static local:AppIcons.Play}" Width="14" Height="14"/>
                     </Button>
                     <!-- 未完成：直接删（过程文件一起清）；已完成：弹出菜单询问是否删本地文件 -->
                     <Button Classes="icon-btn" IsVisible="{Binding !IsComplete}"
-                            ToolTip.Tip="删除任务，过程文件一并清除"
+                            ToolTip.Tip="작업과 미완료 파일 삭제"
                             Command="{Binding $parent[ListBox].((vm:DownloadsViewModel)DataContext).RemoveCommand}"
                             CommandParameter="{Binding}">
                       <PathIcon Data="{x:Static local:AppIcons.Delete}" Width="14" Height="14"/>
                     </Button>
-                    <Button Classes="icon-btn" IsVisible="{Binding IsComplete}" ToolTip.Tip="删除">
+                    <Button Classes="icon-btn" IsVisible="{Binding IsComplete}" ToolTip.Tip="삭제">
                       <Button.Flyout>
                         <MenuFlyout>
-                          <MenuItem Header="仅从列表移除" Command="{Binding RemoveKeepCommand}"/>
-                          <MenuItem Header="移除并删除本地文件" Command="{Binding RemoveWithFilesCommand}"/>
+                          <MenuItem Header="목록에서만 제거" Command="{Binding RemoveKeepCommand}"/>
+                          <MenuItem Header="기록과 로컬 파일 삭제" Command="{Binding RemoveWithFilesCommand}"/>
                         </MenuFlyout>
                       </Button.Flyout>
                       <PathIcon Data="{x:Static local:AppIcons.Delete}" Width="14" Height="14"/>
@@ -97,11 +99,11 @@
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.CloudArrowDown}"
                       Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,10,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <TextBlock Grid.Column="1" Text="云端离线下载（百度）" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <Button Grid.Column="2" Command="{Binding RefreshOfflineCommand}" ToolTip.Tip="刷新云端任务列表">
+            <TextBlock Grid.Column="1" Text="클라우드 오프라인 다운로드" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button Grid.Column="2" Command="{Binding RefreshOfflineCommand}" ToolTip.Tip="클라우드 작업 목록 새로 고침">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Data="{x:Static local:AppIcons.ArrowClockwise}" Width="14" Height="14"/>
-                <TextBlock Text="刷新" VerticalAlignment="Center"/>
+                <TextBlock Text="새로 고침" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
           </Grid>
@@ -116,7 +118,7 @@
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                       <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                       <TextBlock Classes="tertiary" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
-                                 Text="{Binding SavePath, StringFormat='保存到：{0}'}"/>
+                                 Text="{Binding SavePath, StringFormat='저장 위치: {0}'}"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2" HorizontalAlignment="Right" Spacing="3" Margin="14,0,0,0" VerticalAlignment="Center">
                       <TextBlock Classes="secondary" Text="{Binding StatusText}"/>
@@ -127,11 +129,11 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <TextBlock Classes="secondary" Text="点「刷新」拉取云端离线下载任务"
+          <TextBlock Classes="secondary" Text="새로 고침을 눌러 클라우드 작업 목록을 확인하세요."
                      IsVisible="{Binding !OfflineLoaded}" Margin="0,4,0,0"/>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>
-    <TextBlock Grid.Row="3" Classes="secondary" Text="{Binding StatusText}" Margin="0,8,0,0"/>
+    <TextBlock Grid.Row="3" Classes="secondary" Text="{Binding StatusText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
   </Grid>
 </UserControl>

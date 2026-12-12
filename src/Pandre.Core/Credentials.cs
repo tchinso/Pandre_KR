@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Pandre.Core;
@@ -38,20 +37,40 @@ public sealed class CredentialStore : ICredentialStore
         Directory.CreateDirectory(_dir);
     }
 
-    private string PathFor(PanProvider p) => Path.Combine(_dir, p.ToString().ToLowerInvariant() + ".dat");
+    private string PathFor(PanProvider provider)
+    {
+        if (provider != PanProvider.Baidu) throw new ArgumentOutOfRangeException(nameof(provider));
+        return Path.Combine(_dir, "baidu.dat");
+    }
 
     public async Task SaveAsync(PanCredential credential, CancellationToken ct = default)
     {
         var plain = JsonSerializer.SerializeToUtf8Bytes(credential);
         var payload = Protect(plain);
         var target = PathFor(credential.Provider);
-        var tmp = target + ".tmp";
-        await File.WriteAllBytesAsync(tmp, payload, ct).ConfigureAwait(false);
-        File.Move(tmp, target, overwrite: true);
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        var tmp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
         {
-            // 非 Windows 降级为明文文件时收紧为 0600，仅属主可读写（Keychain/libsecret P3 接入）
-            File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            var stream = new FileStream(tmp, options);
+            await using (stream.ConfigureAwait(false))
+                await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            File.Move(tmp, target, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(tmp); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -63,9 +82,10 @@ public sealed class CredentialStore : ICredentialStore
         {
             var payload = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
             var plain = Unprotect(payload);
-            return JsonSerializer.Deserialize<PanCredential>(plain);
+            var credential = JsonSerializer.Deserialize<PanCredential>(plain);
+            return credential?.Provider == provider && !string.IsNullOrEmpty(credential.Cookie) ? credential : null;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
         {
             // 解密失败（换了机器/用户）或格式损坏：按无凭据处理，让 UI 走重新扫码
             return null;
@@ -79,11 +99,11 @@ public sealed class CredentialStore : ICredentialStore
         {
             if (File.Exists(path)) File.Delete(path);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 删除失败（文件被占用/权限不足）不吞：包成统一异常上抛，由调用方给可见提示，
             // 否则用户以为已退出登录、重启后凭据又回来了
-            throw new PanException($"清除本地凭据文件失败（{provider}）：{ex.Message}");
+            throw new PanException("저장된 바이두 로그인 정보를 삭제할 수 없습니다.");
         }
         return Task.CompletedTask;
     }

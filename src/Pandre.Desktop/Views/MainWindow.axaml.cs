@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Transformation;
 using Avalonia.Threading;
+using Pandre.Core;
 
 namespace Pandre.Desktop.Views;
 
@@ -120,13 +121,13 @@ public partial class MainWindow : Window
                 var transfer = new DataTransfer();
                 transfer.Add(DataTransferItem.CreateText(vm.DialogText));
                 await clipboard.SetDataAsync(transfer);
-                vm.StatusMessage = "已复制到剪贴板";
+                vm.StatusMessage = "클립보드에 복사했습니다.";
             }
         }
         catch (Exception ex)
         {
             // 剪贴板被占用等瞬时故障不崩进程（async void 未捕获异常直接炸）
-            vm.StatusMessage = "复制失败：" + ex.Message;
+            vm.StatusMessage = $"복사 실패: {PanException.Describe(ex)}";
         }
     }
 
@@ -146,8 +147,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            // 同上：async void 必须自接异常
-            System.Diagnostics.Debug.WriteLine("[ui] 复制分享链接失败: " + ex.Message);
+            if (DataContext is ViewModels.MainViewModel { CurrentPan: { } vm })
+                vm.StatusMessage = $"공유 링크 복사 실패: {PanException.Describe(ex)}";
         }
     }
 

@@ -6,18 +6,21 @@ namespace Pandre.Download;
 
 public enum DownloadStatus { Queued, Downloading, Paused, Complete, Error, Removed }
 
+public sealed record DownloadEnqueueResult(int QueuedFiles, int PreparedFolders, int FailedItems, string? LastError);
+
 public sealed class DownloadTask
 {
-    public required string Id { get; init; }           // 内部 guid
+    public required string Id { get; init; }
     public required string FileName { get; init; }
     public required string SaveDir { get; init; }
-    public string? Gid { get; set; }                   // aria2 gid
-    public string? Url { get; init; }                  // 原始链接，同链接重复入队查重用
+    public string? Gid { get; set; }
     public DownloadStatus Status { get; set; } = DownloadStatus.Queued;
     public long TotalBytes { get; set; }
     public long CompletedBytes { get; set; }
     public long SpeedBps { get; set; }
     public string? ErrorMessage { get; set; }
+    internal int? EngineErrorCode { get; set; }
+    internal bool IsSuperseded { get; set; }
 
     public double Progress => TotalBytes > 0 ? (double)CompletedBytes / TotalBytes : 0;
     public string SavePath => Path.Combine(SaveDir, FileName);
@@ -32,12 +35,12 @@ public sealed class DownloadManager : IDisposable
 {
     private readonly Aria2Engine _engine = new();
     private readonly List<DownloadTask> _tasks = new();
-    // 入队在途占位（u|链接 / p|目录|文件名）：查重通过后立即占键，直到任务落表或入队失败回滚，
-    // 封住「查重在锁内、addUri 在锁外」窗口里同键请求双双通过的竞态
-    private readonly HashSet<string> _inflight = new(StringComparer.Ordinal);
+    // RPC 요청을 보내기 전에 저장 경로를 예약합니다.
+    private readonly HashSet<string> _inflight = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private readonly object _startGate = new();
     private CancellationTokenSource? _pollCts;
+    private bool _disposed;
     private int _connections = 16;
     private string? _lastExePath;
     private int _lastConnections = 16;
@@ -51,100 +54,184 @@ public sealed class DownloadManager : IDisposable
     {
         lock (_startGate)   // 幂等原子化：并发调用只起一次 aria2/轮询
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_pollCts != null) return;
             _lastExePath = aria2ExePath;
-            _lastConnections = connections;
+            _lastConnections = Math.Clamp(connections, 1, 16);
             _lastMaxConcurrent = maxConcurrent;
-            _connections = Math.Clamp(connections, 1, 16);   // aria2 max-connection-per-server 硬上限 16
+            _connections = _lastConnections;
             _engine.Start(aria2ExePath, _connections, maxConcurrent);
             _pollCts = new CancellationTokenSource();
-            _ = Task.Run(() => PollLoopAsync(_pollCts.Token));
+            var ct = _pollCts.Token;
+            _ = Task.Run(() => PollLoopAsync(ct));
         }
+    }
+
+    public async Task<DownloadEnqueueResult> EnqueueSelectionAsync(
+        IPanClient client, IReadOnlyList<PanFile> items, string saveDir,
+        IProgress<DownloadTask>? progress = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(saveDir));
+        var selectedFolders = items.Where(item => item.IsDirectory)
+            .Select(item => NormalizeRemotePath(item.Path)).ToHashSet(StringComparer.Ordinal);
+        var pending = new Queue<(PanFile Item, string LocalDirectory)>();
+        foreach (var item in items)
+        {
+            if (!HasSelectedAncestor(NormalizeRemotePath(item.Path), selectedFolders))
+                pending.Enqueue((item, target));
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queued = 0;
+        var prepared = 0;
+        var failed = 0;
+        string? lastError = null;
+        while (pending.TryDequeue(out var entry))
+        {
+            ct.ThrowIfCancellationRequested();
+            var (item, localDirectory) = entry;
+            if (!seen.Add(NormalizeRemotePath(item.Path))) continue;
+
+            string? reserved = null;
+            DownloadTask? task = null;
+            try
+            {
+                ValidateName(item.Name);
+                var destination = Path.Combine(localDirectory, item.Name);
+                if (!destinations.Add(destination))
+                    throw new PanException("대소문자만 다른 이름의 항목을 같은 위치에 다운로드할 수 없습니다.");
+                reserved = destination;
+                if (item.IsDirectory)
+                {
+                    RejectReparsePoint(destination);
+                    var children = await client.ListAsync(item, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    Directory.CreateDirectory(destination);
+                    prepared++;
+                    foreach (var child in children)
+                        pending.Enqueue((child, destination));
+                    continue;
+                }
+
+                var links = await client.GetDownloadLinksAsync([item], ct).ConfigureAwait(false);
+                var link = links.FirstOrDefault(link => link.File.Path == item.Path);
+                if (link == null)
+                    throw new PanException("바이두가 다운로드 링크를 반환하지 않았습니다.");
+                ct.ThrowIfCancellationRequested();
+                task = await EnqueueAsync(link with { File = item }, localDirectory).ConfigureAwait(false);
+                queued++;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested) &&
+                                       ex is not PanException { IsAuthExpired: true })
+            {
+                if (reserved != null) destinations.Remove(reserved);
+                failed++;
+                lastError = $"{item.Name} ({PanException.Describe(ex)})";
+            }
+            if (task != null) progress?.Report(task);
+        }
+
+        return new DownloadEnqueueResult(queued, prepared, failed, lastError);
+    }
+
+    private static string NormalizeRemotePath(string path) => path.Length > 1 ? path.TrimEnd('/') : path;
+
+    private static bool HasSelectedAncestor(string path, HashSet<string> selectedFolders)
+    {
+        for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
+            if (selectedFolders.Contains(path[..slash]))
+                return true;
+
+        return path != "/" && selectedFolders.Contains("/");
     }
 
     public async Task<DownloadTask> EnqueueAsync(PanDownloadLink link, string saveDir)
     {
-        // 服务端来源文件名先把关再入队：携带分隔符/盘符/相对段的名字会让 aria2 把结果写出下载目录，
-        // 这里显式拒绝；不静默清洗，否则实际落盘位置与列表显示的文件名对不上
-        if (IsUnsafeFileName(link.File.Name))
-            throw new InvalidOperationException($"拒绝下载：文件名包含路径分隔符、盘符或相对路径段:{link.File.Name}");
+        ValidateName(link.File.Name);
+        saveDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(saveDir));
+        var destination = Path.Combine(saveDir, link.File.Name);
+        RejectReparsePoint(destination);
+        RejectReparsePoint(destination + ".aria2");
+        if (Directory.Exists(destination) || (File.Exists(destination) && !File.Exists(destination + ".aria2")))
+            throw new PanException($"다운로드 폴더에 같은 이름의 항목이 있습니다. ({link.File.Name})");
         // 兜底：先用后启都自愈（沿用上次请求的配置，不经此路径绕过设置页）。
         // Start 同步等 RPC 就绪（最长 10s），不能占着 UI 线程，丢线程池
         if (_pollCts == null)
             await Task.Run(() => Start(_lastExePath, _lastConnections, _lastMaxConcurrent)).ConfigureAwait(false);
         Directory.CreateDirectory(saveDir);
-        var urlKey = "u|" + link.Url;
-        var pathKey = "p|" + saveDir.ToLowerInvariant() + "|" + link.File.Name.ToLowerInvariant();
         lock (_gate)
         {
-            // 查重与占键同一临界区：判完即占，之后 addUri 在锁外进行也不放行同键请求。
-            // 同链接拦重复流量；同目录同名（不同链接）拦落盘竞写。只拦活跃任务，删完可重新入队。
-            var active = _tasks.Where(x => x.Status is DownloadStatus.Queued or DownloadStatus.Downloading or DownloadStatus.Paused);
-            if (active.Any(x => x.Url == link.Url) || _inflight.Contains(urlKey))
-                throw new InvalidOperationException($"同一链接已在下载队列中:{link.File.Name}");
-            if (active.Any(x => string.Equals(x.SaveDir, saveDir, StringComparison.OrdinalIgnoreCase) &&
-                                string.Equals(x.FileName, link.File.Name, StringComparison.OrdinalIgnoreCase)) ||
-                _inflight.Contains(pathKey))
-                throw new InvalidOperationException($"同目录已有同名下载任务:{link.File.Name}");
-            _inflight.Add(urlKey);
-            _inflight.Add(pathKey);
+            if (_tasks.Any(x => IsActive(x.Status) &&
+                               string.Equals(x.SavePath, destination, StringComparison.OrdinalIgnoreCase)) ||
+                !_inflight.Add(destination))
+                throw new PanException($"같은 폴더에 같은 이름의 다운로드 작업이 있습니다. ({link.File.Name})");
         }
-        var options = new Dictionary<string, object>
-        {
-            ["out"] = link.File.Name,
-            ["dir"] = saveDir,
-            ["header"] = link.Headers.Select(kv => $"{kv.Key}: {kv.Value}").ToArray(),
-            // 必须跟引擎级同源：aria2 的逐任务选项会覆盖全局值，写死 16 会让设置页的连接数失效
-            ["max-connection-per-server"] = _connections.ToString(),
-            ["split"] = _connections.ToString(),
-            // 默认 20M 会让中等体积文件实际拿不到设定的连接数（file/min-split-size 才是真实并发）
-            ["min-split-size"] = "4194304",
-        };
-        string gid;
         try
         {
-            gid = (await _engine.CallAsync("aria2.addUri", new[] { link.Url }, options).ConfigureAwait(false)).GetString()!;
-        }
-        catch
-        {
-            // addUri 失败必须退占位：死占位会把同键后续的合法入队永久挡在门外
+            var options = new Dictionary<string, object>
+            {
+                ["out"] = link.File.Name,
+                ["dir"] = saveDir,
+                ["header"] = link.Headers.Select(kv => $"{kv.Key}: {kv.Value}").ToArray(),
+                ["allow-overwrite"] = "false",
+                ["auto-file-renaming"] = "false",
+                // 작업별 옵션이 전역 옵션을 덮어쓰므로 같은 설정값을 사용합니다.
+                ["max-connection-per-server"] = _connections.ToString(),
+                ["split"] = _connections.ToString(),
+                ["min-split-size"] = "4194304",
+            };
+            var gid = (await _engine.CallAsync("aria2.addUri", new[] { link.Url }, options).ConfigureAwait(false)).GetString()!;
+            var task = new DownloadTask
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                FileName = link.File.Name,
+                SaveDir = saveDir,
+                Gid = gid,
+                TotalBytes = link.File.Size,
+            };
             lock (_gate)
             {
-                _inflight.Remove(urlKey);
-                _inflight.Remove(pathKey);
+                foreach (var previous in _tasks.Where(previous =>
+                             string.Equals(previous.SavePath, destination, StringComparison.OrdinalIgnoreCase)))
+                    previous.IsSuperseded = true;
+                _tasks.Add(task);
             }
-            throw;
+            return task;
         }
-        var task = new DownloadTask
+        finally
         {
-            Id = Guid.NewGuid().ToString("N"),
-            FileName = link.File.Name,
-            SaveDir = saveDir,
-            Gid = gid,
-            Url = link.Url,
-            TotalBytes = link.File.Size,
-        };
-        lock (_gate)
-        {
-            _tasks.Add(task);
-            _inflight.Remove(urlKey);
-            _inflight.Remove(pathKey);
+            lock (_gate) _inflight.Remove(destination);
         }
-        return task;
     }
 
-    /// <summary>
-    /// 服务端来源文件名只放行纯文件名：带分隔符即成路径（绝对/相对/UNC），
-    /// 盘符前缀会把写入重定向到对应驱动器的当前目录；Windows 创建文件时会剥掉结尾的点与空格，
-    /// 「..」「.」因此能借「.. 」「...」这类变体出现，一并拦下。全角字符、空格、中文不受影响。
-    /// </summary>
-    private static bool IsUnsafeFileName(string name)
+    private static void ValidateName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name)) return true;
-        if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) return true;
-        if (name.Length >= 2 && name[1] == ':' && char.IsAsciiLetter(name[0])) return true;
-        var trimmed = name.TrimEnd(' ', '.');
-        return trimmed.Length == 0 || trimmed is "." or "..";
+        if (string.IsNullOrWhiteSpace(name) || name.EndsWith(' ') || name.EndsWith('.') ||
+            name.Any(c => c < ' ' || "<>:\"/\\|?*".Contains(c)) || IsWindowsDeviceName(name))
+            throw new PanException("Windows에서 이 파일 또는 폴더 이름을 사용할 수 없습니다.");
+    }
+
+    private static bool IsWindowsDeviceName(string name)
+    {
+        var dot = name.IndexOf('.');
+        var stem = (dot < 0 ? name : name[..dot]).TrimEnd(' ').ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+               (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) ||
+                                     stem.StartsWith("LPT", StringComparison.Ordinal)) &&
+                "0123456789¹²³".Contains(stem[3]));
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new PanException("바로 가기나 연결 폴더에 다운로드할 수 없습니다.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     public async Task PauseAsync(DownloadTask t)
@@ -165,46 +252,54 @@ public sealed class DownloadManager : IDisposable
     public async Task RemoveAsync(DownloadTask t, bool deleteLocalFiles = false)
     {
         var effective = t.Status;
-        if (t.Gid != null)
+        var errorCode = t.EngineErrorCode;
+        if (t.Gid is { } gid && _engine.IsAlive)
         {
             // 先问 aria2 要权威状态：完成刚落 aria2 但 UI 轮询未刷时，内存态仍显示「下载中」，
             // 按内存态判会误把成品当过程文件删掉
             try
             {
-                var st = await _engine.CallAsync("aria2.tellStatus", t.Gid).ConfigureAwait(false);
-                effective = st.GetProperty("status").GetString() switch
-                {
-                    "active" => DownloadStatus.Downloading,
-                    "waiting" => DownloadStatus.Queued,
-                    "paused" => DownloadStatus.Paused,
-                    "complete" => DownloadStatus.Complete,
-                    "error" => DownloadStatus.Error,
-                    "removed" => DownloadStatus.Removed,
-                    _ => effective,
-                };
+                var st = await _engine.CallAsync("aria2.tellStatus", gid).ConfigureAwait(false);
+                effective = ReadStatus(st, effective);
+                errorCode = ReadErrorCode(st);
             }
-            catch { /* 任务已不在（结果被清）——按内存态 */ }
-            try
+            catch when (!IsActive(effective)) { /* 완료 결과가 aria2에서 만료되면 기록된 상태를 사용합니다. */ }
+
+            if (IsActive(effective))
             {
-                if (effective is DownloadStatus.Downloading or DownloadStatus.Queued or DownloadStatus.Paused)
-                    await _engine.CallAsync("aria2.forceRemove", t.Gid).ConfigureAwait(false);
-                else
-                    await _engine.CallAsync("aria2.removeDownloadResult", t.Gid).ConfigureAwait(false);
+                try { await _engine.CallAsync("aria2.forceRemove", gid).ConfigureAwait(false); }
+                catch (PanException)
+                {
+                    // 정지 요청과 다운로드 완료가 겹치면 다시 조회해 완료된 파일을 보호합니다.
+                    var st = await _engine.CallAsync("aria2.tellStatus", gid).ConfigureAwait(false);
+                    effective = ReadStatus(st, effective);
+                    errorCode = ReadErrorCode(st);
+                    if (IsActive(effective)) throw;
+                }
             }
-            catch { /* 已完成的任务可能已被 aria2 自动清理，忽略 */ }
+            if (!IsActive(effective))
+            {
+                try { await _engine.CallAsync("aria2.removeDownloadResult", gid).ConfigureAwait(false); }
+                catch (PanException) { /* 결과가 이미 삭제된 경우에도 로컬 정리는 할 수 있습니다. */ }
+            }
         }
         // 磁盘清理只允许落在下载目录之内（FileName 来自服务端，防 ../ 越界）；越界路径无从清理，
         // 记录行照常移除——留在列表里也无法对目录外的文件做重试
-        var fullDir = Path.GetFullPath(t.SaveDir);
+        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(t.SaveDir));
         var fullPath = Path.GetFullPath(t.SavePath);
-        if (!fullPath.StartsWith(fullDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Path.GetDirectoryName(fullPath), fullDir, StringComparison.OrdinalIgnoreCase))
         {
             lock (_gate) _tasks.Remove(t);
             return;
         }
 
         var deletePartial = effective != DownloadStatus.Complete;
-        if (deletePartial || deleteLocalFiles)
+        bool cleanupFiles;
+        // aria2 오류 11과 13은 다른 다운로드나 기존 파일을 건드리지 못한 경우입니다.
+        lock (_gate)
+            cleanupFiles = !t.IsSuperseded && errorCode is not (11 or 13) &&
+                (deletePartial || deleteLocalFiles) && _inflight.Add(fullPath);
+        if (cleanupFiles)
         {
             // 清理失败时记录行留在列表：aria2 侧已停，重走删除入口即可对同一行重跑清理；
             // 行先消失会让「移除失败」提示与仍在的残件对不上，错误也失去重试载体
@@ -215,18 +310,22 @@ public sealed class DownloadManager : IDisposable
                 // 只删一遍会被它重建——短轮询盯着，写回来就再删，连续两轮不在才收手（实测）。
                 await WatchDeleteAsync(fullPath + ".aria2").ConfigureAwait(false);
             }
-            catch (IOException ex)
+            catch (IOException)
             {
                 // 行留在列表就要显一致的错误态：置 Error 也防轮询把活跃行改写成「与引擎失去联系」
                 t.Status = DownloadStatus.Error;
-                t.ErrorMessage = "已停止，本地文件清理失败";
-                throw new InvalidOperationException($"任务已停止，但本地文件清理失败:{ex.Message}", ex);
+                t.ErrorMessage = "다운로드를 중지했지만 로컬 파일을 정리하지 못했습니다.";
+                throw new PanException(t.ErrorMessage);
             }
-            catch (UnauthorizedAccessException ex)
+            catch (UnauthorizedAccessException)
             {
                 t.Status = DownloadStatus.Error;
-                t.ErrorMessage = "已停止，本地文件无删除权限";
-                throw new InvalidOperationException($"任务已停止，但本地文件无删除权限:{ex.Message}", ex);
+                t.ErrorMessage = "다운로드를 중지했습니다. 로컬 파일을 삭제할 권한이 없습니다.";
+                throw new PanException(t.ErrorMessage);
+            }
+            finally
+            {
+                lock (_gate) _inflight.Remove(fullPath);
             }
         }
         lock (_gate) _tasks.Remove(t);
@@ -244,6 +343,7 @@ public sealed class DownloadManager : IDisposable
                 if (!File.Exists(path)) return;
             }
         }
+        if (File.Exists(path)) throw new IOException();
     }
 
     private static void TryDelete(string path)
@@ -267,6 +367,8 @@ public sealed class DownloadManager : IDisposable
         {
             try
             {
+                List<DownloadTask> snapshot;
+                lock (_gate) snapshot = _tasks.ToList();
                 var active = await _engine.CallAsync("aria2.tellActive").ConfigureAwait(false);
                 // waiting/stopped 各取 1000 条：任务多于默认页（100 条）时不丢状态更新
                 var waiting = await _engine.CallAsync("aria2.tellWaiting", 0, 1000).ConfigureAwait(false);
@@ -276,8 +378,6 @@ public sealed class DownloadManager : IDisposable
                 foreach (var el in waiting.EnumerateArray()) byGid[el.GetProperty("gid").GetString()!] = el;
                 foreach (var el in stopped.EnumerateArray()) byGid[el.GetProperty("gid").GetString()!] = el;
 
-                List<DownloadTask> snapshot;
-                lock (_gate) snapshot = _tasks.ToList();
                 foreach (var t in snapshot)
                 {
                     try
@@ -286,10 +386,18 @@ public sealed class DownloadManager : IDisposable
                         {
                             // gid 不在 aria2 三张表里且任务仍处活跃态：引擎重启过或结果被清理，
                             // 置 Error 防任务行冻结在「下载中」；终态行不动
-                            if (t.Gid != null && t.Status is DownloadStatus.Queued or DownloadStatus.Downloading or DownloadStatus.Paused)
+                            if (t.Gid != null && IsActive(t.Status))
                             {
-                                t.Status = DownloadStatus.Error;
-                                t.ErrorMessage = "与下载引擎失去联系（引擎重启或结果被清理）";
+                                try
+                                {
+                                    var status = await _engine.CallAsync("aria2.tellStatus", t.Gid).ConfigureAwait(false);
+                                    UpdateTask(t, status);
+                                }
+                                catch (PanException)
+                                {
+                                    t.Status = DownloadStatus.Error;
+                                    t.ErrorMessage = "다운로드 엔진에서 작업을 찾을 수 없습니다. 파일을 다시 추가해 주세요.";
+                                }
                                 TaskUpdated?.Invoke(t);
                             }
                             continue;
@@ -300,15 +408,15 @@ public sealed class DownloadManager : IDisposable
                     catch (Exception ex)
                     {
                         // 单个任务坏字段只影响该任务，不冻结整轮刷新
-                        Debug.WriteLine($"[DownloadManager] 任务 {t.Id} 状态更新失败: {ex.Message}");
+                        Debug.WriteLine($"[DownloadManager] 작업 {t.Id} 업데이트 실패 ({ex.GetType().Name})");
                     }
                 }
             }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 // 轮询失败（aria2 暂时不可用）下个周期再试；留调试痕迹不静默
-                Debug.WriteLine("[DownloadManager] 轮询失败: " + ex.Message);
+                Debug.WriteLine($"[DownloadManager] 다운로드 상태 조회 실패 ({ex.GetType().Name})");
                 // 引擎进程死了（CallAsync 连不上即知）：自动拉起，不再整轮空转。
                 // 队列是 aria2 内存态，重启后旧 gid 全失效，上面的 gid 失配逻辑会把活跃行转 Error
                 // 令牌已取消就不再拉起：正常退出会先停轮询再收引擎，收尾之后复活的 aria2c 无人收尸
@@ -322,11 +430,11 @@ public sealed class DownloadManager : IDisposable
                             {
                                 _engine.Dispose();
                                 _engine.Start(_lastExePath, _lastConnections, _lastMaxConcurrent);
-                                Debug.WriteLine("[DownloadManager] 检测到 aria2c 退出，已自动重启引擎");
+                                Debug.WriteLine("[DownloadManager] 다운로드 엔진을 다시 시작했습니다.");
                             }
                         }
                     }
-                    catch (Exception re) { Debug.WriteLine("[DownloadManager] 引擎自动重启失败: " + re.Message); }
+                    catch (Exception re) { Debug.WriteLine($"[DownloadManager] 엔진 재시작 실패 ({re.GetType().Name})"); }
                 }
             }
             try { await Task.Delay(1000, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
@@ -339,9 +447,11 @@ public sealed class DownloadManager : IDisposable
         return long.TryParse(v, out var n) ? n : 0;
     }
 
-    private static void UpdateTask(DownloadTask t, JsonElement st)
-    {
-        t.Status = st.GetProperty("status").GetString() switch
+    private static bool IsActive(DownloadStatus status) =>
+        status is DownloadStatus.Queued or DownloadStatus.Downloading or DownloadStatus.Paused;
+
+    private static DownloadStatus ReadStatus(JsonElement st, DownloadStatus fallback) =>
+        st.GetProperty("status").GetString() switch
         {
             "active" => DownloadStatus.Downloading,
             "waiting" => DownloadStatus.Queued,
@@ -349,30 +459,54 @@ public sealed class DownloadManager : IDisposable
             "complete" => DownloadStatus.Complete,
             "error" => DownloadStatus.Error,
             "removed" => DownloadStatus.Removed,
-            _ => t.Status,
+            _ => fallback,
         };
+
+    private static int? ReadErrorCode(JsonElement st) =>
+        st.TryGetProperty("errorCode", out var value) && value.ValueKind == JsonValueKind.String &&
+        int.TryParse(value.GetString(), out var code) ? code : null;
+
+    private static void UpdateTask(DownloadTask t, JsonElement st)
+    {
+        t.Status = ReadStatus(st, t.Status);
         // aria2 返回字符串数字：坏字段按 0 处理（安全解析，不炸整轮）
         // waiting 阶段总长未探明会回 0：0 值不清掉入队时已知的文件大小，否则尺寸与进度闪归零
         var total = SafeLong(st, "totalLength");
         if (total > 0) t.TotalBytes = total;
         t.CompletedBytes = SafeLong(st, "completedLength");
         t.SpeedBps = SafeLong(st, "downloadSpeed");
-        if (t.Status == DownloadStatus.Error)
-        {
-            // errorMessage 缺失时降级取 errorCode；两者皆缺给兜底文案，不让 KeyNotFound 被
-            // 外层逐任务 catch 吞掉后错误信息留空
-            if (st.TryGetProperty("errorMessage", out var em) && em.GetString() is { Length: > 0 } msg)
-                t.ErrorMessage = msg;
-            else if (st.TryGetProperty("errorCode", out var ec))
-                t.ErrorMessage = $"errorCode={ec.GetString()}";
-            else
-                t.ErrorMessage = "下载失败（aria2 未返回错误详情）";
-        }
+        t.EngineErrorCode = ReadErrorCode(st);
+        t.ErrorMessage = t.Status == DownloadStatus.Error ? ExplainDownloadError(t.EngineErrorCode) : null;
     }
+
+    // https://aria2.github.io/manual/en/html/aria2c.html#exit-status
+    private static string ExplainDownloadError(int? code) => code switch
+    {
+        2 => "연결 시간이 초과되었습니다.",
+        3 or 4 => "서버에서 파일을 찾을 수 없습니다.",
+        5 => "다운로드 속도가 너무 낮아 연결이 끊어졌습니다.",
+        6 or 19 => "네트워크에 연결할 수 없습니다.",
+        8 or 10 => "이 파일의 다운로드를 이어받을 수 없습니다.",
+        9 => "디스크 공간이 부족합니다.",
+        11 or 13 => "다운로드 폴더에 같은 이름의 항목이 있습니다.",
+        14 or 15 or 16 or 17 or 18 => "다운로드 파일이나 폴더를 열거나 저장할 수 없습니다.",
+        22 or 23 => "서버가 올바른 다운로드 응답을 반환하지 않았습니다.",
+        24 => "다운로드 링크를 인증하지 못했습니다. 파일을 다시 추가해 주세요.",
+        29 => "서버가 일시적으로 다운로드를 처리할 수 없습니다.",
+        32 => "다운로드 파일의 무결성 검사에 실패했습니다.",
+        { } number => $"다운로드에 실패했습니다(aria2 오류 코드 {number}).",
+        _ => "다운로드에 실패했습니다.",
+    };
 
     public void Dispose()
     {
-        _pollCts?.Cancel();
-        _engine.Dispose();
+        lock (_startGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _pollCts?.Cancel();
+            _pollCts?.Dispose();
+            _engine.Dispose();
+        }
     }
 }

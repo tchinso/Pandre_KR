@@ -7,12 +7,12 @@
     <!-- 托盘图标：常驻通知区域，窗口隐藏后应用继续在后台跑（挂载点为 Application 上的附加属性 TrayIcon.Icons） -->
     <TrayIcon.Icons>
         <TrayIcons>
-            <TrayIcon Icon="/Assets/pandre.ico" ToolTipText="盘多录 Pandre" Clicked="OnTrayIconClicked">
+            <TrayIcon Icon="/Assets/pandre.ico" ToolTipText="Pandre" Clicked="OnTrayIconClicked">
                 <TrayIcon.Menu>
                     <NativeMenu>
-                        <NativeMenuItem Header="显示主界面" Click="OnTrayShowClicked"/>
+                        <NativeMenuItem Header="창 열기" Click="OnTrayShowClicked"/>
                         <NativeMenuItemSeparator/>
-                        <NativeMenuItem Header="退出应用" Click="OnTrayExitClicked"/>
+                        <NativeMenuItem Header="앱 종료" Click="OnTrayExitClicked"/>
                     </NativeMenu>
                 </TrayIcon.Menu>
             </TrayIcon>
@@ -25,6 +25,23 @@
 
     <Application.Resources>
       <ResourceDictionary>
+        <x:String x:Key="StringTextFlyoutCutText">잘라내기</x:String>
+        <x:String x:Key="StringTextFlyoutCopyText">복사</x:String>
+        <x:String x:Key="StringTextFlyoutPasteText">붙여넣기</x:String>
+        <x:String x:Key="StringScrollBarScrollHere">이 위치로 스크롤</x:String>
+        <x:String x:Key="StringScrollBarTop">맨 위로</x:String>
+        <x:String x:Key="StringScrollBarBottom">맨 아래로</x:String>
+        <x:String x:Key="StringScrollBarPageUp">한 페이지 위로</x:String>
+        <x:String x:Key="StringScrollBarPageDown">한 페이지 아래로</x:String>
+        <x:String x:Key="StringScrollBarScrollUp">위로 스크롤</x:String>
+        <x:String x:Key="StringScrollBarScrollDown">아래로 스크롤</x:String>
+        <x:String x:Key="StringScrollBarLeftEdge">맨 왼쪽으로</x:String>
+        <x:String x:Key="StringScrollBarRightEdge">맨 오른쪽으로</x:String>
+        <x:String x:Key="StringScrollBarPageLeft">한 페이지 왼쪽으로</x:String>
+        <x:String x:Key="StringScrollBarPageRight">한 페이지 오른쪽으로</x:String>
+        <x:String x:Key="StringScrollBarScrollLeft">왼쪽으로 스크롤</x:String>
+        <x:String x:Key="StringScrollBarScrollRight">오른쪽으로 스크롤</x:String>
+
         <!-- 色板随主题变体整体切换：Brush 与 Color 同字典，切换即换 -->
         <ResourceDictionary.ThemeDictionaries>
             <ResourceDictionary x:Key="Dark">

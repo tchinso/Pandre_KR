@@ -36,11 +36,11 @@ public sealed class FeaturePanelViewModel : ViewModelBase
     {
         Toggles = new ObservableCollection<FeatureToggleViewModel>
         {
-            new("转存", "把外部分享链接保存到当前目录",
+            new("공유 저장", "공유받은 파일을 현재 폴더에 저장",
                 AppServices.ShowSaveShare, v => AppServices.ShowSaveShare = v),
-            new("离线下载", "云端直接下载 magnet / ed2k（百度）",
+            new("오프라인 다운로드", "마그넷 또는 eD2k 링크를 클라우드에서 다운로드",
                 AppServices.ShowOfflineDownload, v => AppServices.ShowOfflineDownload = v),
-            new("分享管理", "集中管理已创建的分享链接",
+            new("공유 관리", "내 공유 링크 확인, 복사 및 해제",
                 AppServices.ShowShareManage, v => AppServices.ShowShareManage = v),
         };
     }

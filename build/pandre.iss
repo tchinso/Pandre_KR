@@ -1,24 +1,22 @@
-; 盘多录 Pandre 安装包脚本（Inno Setup 6）
-; 用法见 docs/packaging.md：先发布出 win-x64 目录，再用 ISCC.exe 编译，三个 #define 都由命令行传入。
-; 版本号不从本文件取，只认 src/Pandre.Desktop/Pandre.Desktop.csproj 的 <Version>，避免两处版本漂移。
+; Pandre 설치 프로그램 (Inno Setup 6). 빌드 방법은 docs/packaging.md 참고.
 
 #ifndef DistDir
-  #error 必须用 /DDistDir=<win-x64 发布目录> 指定源目录
+  #error /DDistDir=<win-x64 게시 폴더>를 지정하세요.
 #endif
 #ifndef OutDir
-  #error 必须用 /DOutDir=<安装包输出目录> 指定输出目录
+  #error /DOutDir=<설치 파일 출력 폴더>를 지정하세요.
 #endif
 #ifndef AppVersion
-  #error 必须用 /DAppVersion=<版本号> 指定版本，取值同 csproj 的 <Version>
+  #error /DAppVersion=<프로젝트 버전>을 지정하세요.
 #endif
 
-#define AppName "盘多录 Pandre"
+#define AppName "Pandre"
 #define AppPublisher "OMSociety"
-#define AppUrl "https://github.com/OMSociety/Pandre"
+#define AppUrl "https://github.com/tchinso/Pandre_KR"
 #define AppExe "Pandre.Desktop.exe"
 
 [Setup]
-; AppId 是安装位置与升级识别键，一次定下之后不得再改，否则升级会装成第二份
+; Keep the AppId so upgrades use the existing installation.
 AppId={{F65CEACF-37B0-4B3E-9AB6-6C84F3813756}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -28,7 +26,6 @@ AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}/issues
 AppUpdatesURL={#AppUrl}/releases
 DefaultDirName={localappdata}\Programs\Pandre
-; 绿色免安装是本项目设计规范：装到用户目录，安装器不请求管理员权限
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
@@ -44,12 +41,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 
 [Languages]
-; 官方安装器只带常驻语言包，简体中文取自 issrc 仓库的 Files/Languages/ChineseSimplified.isl，随仓库版本化
-Name: "chinesesimplified"; MessagesFile: "isl\ChineseSimplified.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
+Name: "desktopicon"; Description: "바탕 화면 바로 가기 만들기"; Flags: unchecked
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -59,4 +54,4 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "立即运行{#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "{#AppName} 실행"; Flags: nowait postinstall skipifsilent

@@ -18,7 +18,7 @@ public interface IPanClient : IDisposable
     /// <summary>解除会话：清空内存会话态（退出登录/会话过期用），调用后 IsAuthenticated 为 false。磁盘凭据由凭据存储负责。</summary>
     void Detach();
 
-    /// <summary>导出当前最新 Cookie（接口可能续期/补发 Cookie，如夸克 __puus），供持久化。</summary>
+    /// <summary>저장에 사용할 현재 세션 쿠키를 반환합니다.</summary>
     string? ExportCookie();
 
     Task<PanAccountInfo> GetAccountAsync(CancellationToken ct = default);
@@ -44,7 +44,7 @@ public interface IPanClient : IDisposable
     Task MoveAsync(IReadOnlyList<PanFile> files, PanFile? targetDir, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
-    /// <summary>复制到目标目录（targetDir=null 表示根目录）。夸克走 file/copy 异步任务；百度走 PCS method=copy。</summary>
+    /// <summary>파일을 대상 폴더로 복사합니다. targetDir이 null이면 루트에 복사합니다.</summary>
     Task CopyAsync(IReadOnlyList<PanFile> files, PanFile? targetDir, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
@@ -73,7 +73,7 @@ public interface IPanClient : IDisposable
 
     /// <summary>
     /// 上传本地文件到目标目录（targetDir=null 表示根目录）。
-    /// 百度走 precreate 秒传→superfile2 分片→create 合并；夸克走 upload/pre→分片→finish。
+    /// precreate로 업로드를 준비하고, 필요한 경우 superfile2로 조각을 전송한 후 create로 병합합니다.
     /// </summary>
     Task<PanUploadResult> UploadAsync(
         string localPath, PanFile? targetDir,
@@ -88,17 +88,6 @@ public interface IQrLoginFlow : IDisposable
 
     Task<QrCodePayload> GetQrCodeAsync(CancellationToken ct = default);
 
-    /// <summary>轮询直到确认/过期/取消；通过 progress 上报状态（百度 Waiting→Scanned→Confirmed；夸克无 Scanned 中间态，Waiting→Confirmed）。</summary>
+    /// <summary>확인, 만료 또는 취소까지 대기하고 progress를 통해 QR 로그인 상태를 알립니다.</summary>
     Task<PanCredential> WaitAsync(IProgress<QrLoginState>? progress = null, CancellationToken ct = default);
-}
-
-/// <summary>扫码登录入口工厂。</summary>
-public static class PanAuth
-{
-    public static IQrLoginFlow StartQrLogin(PanProvider provider) => provider switch
-    {
-        PanProvider.Baidu => new Baidu.BaiduQrLogin(),
-        PanProvider.Quark => new Quark.QuarkQrLogin(),
-        _ => throw new ArgumentOutOfRangeException(nameof(provider)),
-    };
 }

@@ -30,23 +30,23 @@ public partial class SettingsViewModel : ViewModelBase
 {
     public List<ThemeOption> ThemeOptions { get; } = new()
     {
-        new() { Key = "system", Label = "跟随系统设置" },
-        new() { Key = "light", Label = "浅色" },
-        new() { Key = "dark", Label = "深色" },
+        new() { Key = "system", Label = "시스템 설정 사용" },
+        new() { Key = "light", Label = "라이트" },
+        new() { Key = "dark", Label = "다크" },
     };
 
     public List<MaterialOption> MaterialOptions { get; } = new()
     {
-        new() { Key = "Mica", Label = "Mica" },
-        new() { Key = "Acrylic", Label = "Acrylic" },
-        new() { Key = "Aero", Label = "Aero" },
-        new() { Key = "None", Label = "None" },
+        new() { Key = "Mica", Label = "마이카" },
+        new() { Key = "Acrylic", Label = "아크릴" },
+        new() { Key = "Aero", Label = "에어로" },
+        new() { Key = "None", Label = "없음" },
     };
 
     public List<CloseBehaviorOption> CloseBehaviorOptions { get; } = new()
     {
-        new() { Key = "exit", Label = "退出应用" },
-        new() { Key = "tray", Label = "最小化到托盘" },
+        new() { Key = "exit", Label = "앱 종료" },
+        new() { Key = "tray", Label = "트레이로 최소화" },
     };
 
     [ObservableProperty] private ThemeOption? _selectedTheme;
@@ -104,25 +104,25 @@ public partial class SettingsViewModel : ViewModelBase
         if (int.TryParse(value, out var n))
         {
             // aria2 的 max-connection-per-server 硬上限 16，超限 aria2c 直接拒绝启动（exit 28），故此处同步钳制
-            Aria2ConnectionsHint = n is > 0 and <= 16 ? null : "连接数需在 1-16 之间";
+            Aria2ConnectionsHint = n is > 0 and <= 16 ? null : "연결 수는 1~16 사이여야 합니다.";
             if (n is > 0 and <= 16 && n != AppServices.Aria2Connections)
             {
                 // 引擎只在应用启动时按当时配置拉起，运行期改动只落设置、不热生效，不提示会被当成已生效
                 AppServices.Aria2Connections = n;
-                Aria2ConnectionsHint = "重启应用后生效";
+                Aria2ConnectionsHint = "앱을 다시 시작하면 적용됩니다.";
             }
         }
-        else Aria2ConnectionsHint = "连接数需为整数（当前改动未保存）";
+        else Aria2ConnectionsHint = "연결 수를 정수로 입력하세요.";
     }
 
     partial void OnAria2MaxConcurrentChanged(string value)
     {
         if (int.TryParse(value, out var n))
         {
-            Aria2MaxConcurrentHint = n is > 0 and <= 20 ? null : "同时下载数需在 1-20 之间";
+            Aria2MaxConcurrentHint = n is > 0 and <= 20 ? null : "동시 다운로드 수는 1~20 사이여야 합니다.";
             if (n != AppServices.Aria2MaxConcurrent && n is > 0 and <= 20)
                 AppServices.Aria2MaxConcurrent = n;
         }
-        else Aria2MaxConcurrentHint = "同时下载数需为整数（当前改动未保存）";
+        else Aria2MaxConcurrentHint = "동시 다운로드 수를 정수로 입력하세요.";
     }
 }

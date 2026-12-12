@@ -36,7 +36,7 @@ public sealed class BaiduPanClient : IPanClient
     public void Attach(PanCredential credential)
     {
         if (credential.Provider != PanProvider.Baidu)
-            throw new ArgumentException("凭据提供方不匹配", nameof(credential));
+            throw new ArgumentException("바이두 넷디스크 로그인 정보가 필요합니다.", nameof(credential));
         Dispose(); // 重复 Attach 先释放旧客户端，避免泄漏
         _bdstoken = null;   // 换账号不得复用上一会话的 bdstoken
         _jar = PanHttp.SeedCookies(credential.Cookie, PanHttp.BaiduCookieHosts);
@@ -49,25 +49,28 @@ public sealed class BaiduPanClient : IPanClient
         _jar == null ? null : PanHttp.JarToCookieString(_jar, PanHttp.BaiduCookieHosts);
 
     // 未 Attach 或已 Detach 时统一抛业务口径的 PanException「未登录」：调用方拿到的是可呈现的业务异常，而非打到已释放/缺失实例的运行时异常
-    private HttpClient Http => _http ?? throw new PanException("未登录：先 Attach");
+    private HttpClient Http => _http ?? throw new PanException("바이두 넷디스크에 먼저 로그인해 주세요.");
 
-    /// <summary>errno != 0 时抛出；-6/110 为登录态失效。响应缺 errno 字段视为异常（与夸克缺 status 抛错对齐），避免被当成功静默走到下游裸崩。</summary>
+    /// <summary>서버 오류 코드와 응답 형식을 확인합니다.</summary>
     private static void ThrowIfErrno(JsonElement root, string op)
     {
         if (!root.TryGetProperty("errno", out var e))
-            throw new PanException($"百度{op}失败（响应缺 errno 包络字段）");
+            throw new PanException($"{op}에 실패했습니다. 바이두 응답에 오류 코드가 없습니다.");
         var errno = e.GetInt32();
         if (errno != 0)
-            throw new PanException($"百度{op}失败 errno={errno}", errno);
+            throw new PanException(errno is -6 or 110
+                ? "로그인이 만료되었습니다. QR 코드로 다시 로그인해 주세요."
+                : $"{op}에 실패했습니다(바이두 오류 코드 {errno}).", errno);
     }
 
     public async Task<PanAccountInfo> GetAccountAsync(CancellationToken ct = default)
     {
-        var root = JsonDocument.Parse(await Http.GetStringAsync(
-            $"{ApiBase}/api/quota?checkfree=1&checkexpire=1", ct).ConfigureAwait(false)).RootElement;
-        ThrowIfErrno(root, "配额查询");
+        using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+            $"{ApiBase}/api/quota?checkfree=1&checkexpire=1", ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
+        ThrowIfErrno(root, "저장 공간 조회");
         if (!root.TryGetProperty("total", out var totalEl) || !root.TryGetProperty("used", out var usedEl))
-            throw new PanException("百度配额查询响应缺 total/used 字段");
+            throw new PanException("바이두가 전체 또는 사용 중인 저장 공간을 반환하지 않았습니다.");
         return new PanAccountInfo(
             _nickname,
             totalEl.GetInt64(),
@@ -79,16 +82,22 @@ public sealed class BaiduPanClient : IPanClient
     {
         var dirPath = dir?.Path ?? "/";
         var files = new List<PanFile>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         for (var page = 1; ; page++)
         {
             var url = $"{ApiBase}/api/list?dir={Uri.EscapeDataString(dirPath)}&order=name&desc=0&num=1000&page={page}&web=1";
-            var root = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false)).RootElement;
-            ThrowIfErrno(root, "列目录");
+            using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false));
+            var root = rootDocument.RootElement;
+            ThrowIfErrno(root, "폴더 조회");
             var list = root.GetProperty("list");
-            if (list.GetArrayLength() == 0) break;
+            var countBeforePage = files.Count;
             foreach (var it in list.EnumerateArray())
-                files.Add(MapFile(it));
-            if (list.GetArrayLength() < 1000) break;
+            {
+                var file = MapFile(it);
+                if (ids.Add(file.Id)) files.Add(file);
+            }
+            // 서버가 마지막 페이지를 반복하는 경우 진행이 없는 시점에 목록 조회를 마칩니다.
+            if (files.Count == countBeforePage || list.GetArrayLength() < 1000) break;
         }
         return files;
     }
@@ -96,16 +105,21 @@ public sealed class BaiduPanClient : IPanClient
     public async Task<IReadOnlyList<PanFile>> SearchAsync(string keyword, CancellationToken ct = default)
     {
         var files = new List<PanFile>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         for (var page = 1; ; page++)
         {
             var url = $"{ApiBase}/api/search?key={Uri.EscapeDataString(keyword)}&recursion=1&num=200&page={page}&web=1";
-            var root = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false)).RootElement;
-            ThrowIfErrno(root, "搜索");
+            using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false));
+            var root = rootDocument.RootElement;
+            ThrowIfErrno(root, "검색");
             var list = root.GetProperty("list");
-            if (list.GetArrayLength() == 0) break;
+            var countBeforePage = files.Count;
             foreach (var it in list.EnumerateArray())
-                files.Add(MapFile(it));
-            if (list.GetArrayLength() < 200) break;
+            {
+                var file = MapFile(it);
+                if (ids.Add(file.Id)) files.Add(file);
+            }
+            if (files.Count == countBeforePage || list.GetArrayLength() < 200) break;
         }
         return files;
     }
@@ -113,11 +127,13 @@ public sealed class BaiduPanClient : IPanClient
     public async Task<IReadOnlyList<PanDownloadLink>> GetDownloadLinksAsync(
         IReadOnlyList<PanFile> files, CancellationToken ct = default)
     {
-        var cookie = ExportCookie() ?? throw new PanException("未登录");
+        if (files.Count == 0) return [];
+        var cookie = ExportCookie() ?? throw new PanException("바이두 넷디스크에 먼저 로그인해 주세요.");
         var targets = JsonSerializer.Serialize(files.Select(f => f.Path).ToArray());
         var url = $"{ApiBase}/api/filemetas?dlink=1&target={Uri.EscapeDataString(targets)}";
-        var root = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false)).RootElement;
-        ThrowIfErrno(root, "取下载链");
+        using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(url, ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
+        ThrowIfErrno(root, "다운로드 링크 조회");
 
         var headers = new Dictionary<string, string>
         {
@@ -133,13 +149,14 @@ public sealed class BaiduPanClient : IPanClient
         {
             if (it.TryGetProperty("errno", out var ierr) && ierr.GetInt32() != 0) continue;
             var path = it.GetProperty("path").GetString()!;
-            if (!it.TryGetProperty("dlink", out var dl) || dl.ValueKind != JsonValueKind.String) continue;
-            var dlink = dl.GetString()!;
+            if (!it.TryGetProperty("dlink", out var dl) || dl.ValueKind != JsonValueKind.String ||
+                dl.GetString() is not { Length: > 0 } dlink)
+                continue;
             if (byPath.TryGetValue(path, out var file))
                 links.Add(new PanDownloadLink(file, dlink, headers, DateTimeOffset.Now + DownloadLinkTtl));
         }
         if (links.Count < files.Count)
-            throw new PanException($"百度取下载链不完整：请求 {files.Count} 个，仅返回 {links.Count} 个");
+            throw new PanException($"바이두가 요청한 다운로드 링크 {files.Count}개 중 {links.Count}개를 반환했습니다.");
         return links;
     }
 
@@ -164,9 +181,10 @@ public sealed class BaiduPanClient : IPanClient
     /// <summary>uk：api/user/getinfo?need_selfinfo=1 → records[0].uk（秒传 data_offset 依赖）。</summary>
     private async Task<long> GetUkAsync(CancellationToken ct)
     {
-        var root = JsonDocument.Parse(await Http.GetStringAsync(
-            $"{ApiBase}/api/user/getinfo?need_selfinfo=1", ct).ConfigureAwait(false)).RootElement;
-        ThrowIfErrno(root, "取uk");
+        using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+            $"{ApiBase}/api/user/getinfo?need_selfinfo=1", ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
+        ThrowIfErrno(root, "계정 조회");
         return root.GetProperty("records")[0].GetProperty("uk").GetInt64();
     }
 
@@ -222,7 +240,7 @@ public sealed class BaiduPanClient : IPanClient
         IProgress<PanUploadProgress>? progress = null, CancellationToken ct = default)
     {
         var fi = new FileInfo(localPath);
-        if (!fi.Exists) throw new FileNotFoundException("本地文件不存在", localPath);
+        if (!fi.Exists) throw new FileNotFoundException("로컬 파일을 찾을 수 없습니다.", localPath);
         var fileSize = fi.Length;
         var fileName = fi.Name;
         var targetDirPath = (targetDir?.Path ?? "/").TrimEnd('/');
@@ -231,7 +249,7 @@ public sealed class BaiduPanClient : IPanClient
         var rtype = "2";   // 同名冲突统一跳过（rtype=2）
         var blockSize = BlockSize(fileSize);
 
-        progress?.Report(new(fileSize, 0, 0, 0, "计算哈希"));
+        progress?.Report(new(fileSize, 0, 0, 0, "파일 해시 계산"));
         var (contentMd5, sliceMd5, blockList) = await HashFileAsync(localPath, blockSize, ct).ConfigureAwait(false);
         var uk = await GetUkAsync(ct).ConfigureAwait(false);
         var now = DateTimeOffset.Now.ToUnixTimeSeconds();
@@ -257,8 +275,8 @@ public sealed class BaiduPanClient : IPanClient
         var blockListJson = "[\"" + string.Join("\",\"", blockList) + "\"]";
 
         // ---- 步骤1：precreate（return_type=2 秒传命中；=1 需真传，取 uploadid）----
-        progress?.Report(new(fileSize, 0, blockList.Count, 0, "预创建"));
-        var precreateForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        progress?.Report(new(fileSize, 0, blockList.Count, 0, "업로드 준비"));
+        using var precreateForm = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["path"] = targetPath,
             ["target_path"] = targetDirPath == "/" ? "/" : targetDirPath + "/",
@@ -278,10 +296,10 @@ public sealed class BaiduPanClient : IPanClient
             ["block_list"] = blockListJson,
             ["mode"] = "1",
         });
-        var preResp = await Http.PostAsync($"{ApiBase}/api/precreate", precreateForm, ct).ConfigureAwait(false);
-        var preText = await preResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var preRoot = JsonDocument.Parse(preText).RootElement;
-        ThrowIfErrno(preRoot, "上传-预创建");
+        using var preResp = await Http.PostAsync($"{ApiBase}/api/precreate", precreateForm, ct).ConfigureAwait(false);
+        using var preDoc = JsonDocument.Parse(await preResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var preRoot = preDoc.RootElement;
+        ThrowIfErrno(preRoot, "업로드 준비");
         var returnType = preRoot.TryGetProperty("return_type", out var rt) ? rt.GetInt32() : 1;
 
         if (returnType == 2)
@@ -290,19 +308,19 @@ public sealed class BaiduPanClient : IPanClient
             var info = preRoot.TryGetProperty("info", out var inf) && inf.ValueKind == JsonValueKind.Object
                 ? inf : preRoot;
             try { return new PanUploadResult(true, MapFile(info)); }
-            catch (Exception)
+            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
             {
-                throw new PanException($"百度上传-秒传响应字段不符：{preText[..Math.Min(preText.Length, 500)]}");
+                throw new PanException("바이두가 빠른 업로드 결과에 필요한 파일 정보를 반환하지 않았습니다.");
             }
         }
 
-        if (!preRoot.TryGetProperty("uploadid", out var uidEl))
-            throw new PanException($"百度上传-预创建响应异常：{preText[..Math.Min(preText.Length, 400)]}");
-        var uploadId = uidEl.GetString()!;
+        if (!preRoot.TryGetProperty("uploadid", out var uidEl) || uidEl.GetString() is not { Length: > 0 } uploadId)
+            throw new PanException("바이두가 업로드 세션 ID를 반환하지 않았습니다.");
 
         // ---- 步骤0：取上传服务器（locateupload，主机名含 '-' 优先）----
-        var locRoot = JsonDocument.Parse(await Http.GetStringAsync(
-            $"https://pcs.baidu.com/rest/2.0/pcs/file?app_id={PanAppId}&method=locateupload&upload_version=2.0", ct).ConfigureAwait(false)).RootElement;
+        using var locRootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+            $"https://pcs.baidu.com/rest/2.0/pcs/file?app_id={PanAppId}&method=locateupload&upload_version=2.0", ct).ConfigureAwait(false));
+        var locRoot = locRootDocument.RootElement;
         var pcsHost = "pcs.baidu.com";
         if (locRoot.TryGetProperty("servers", out var servers))
             foreach (var s in servers.EnumerateArray())
@@ -332,7 +350,7 @@ public sealed class BaiduPanClient : IPanClient
                     var n = await fs.ReadAsync(partBuf.AsMemory(read, partLen - read), ct).ConfigureAwait(false);
                     // ReadAsync 返 0 意味着流到头：文件比开始上传时短（被截短），继续凑读会无限空转
                     if (n == 0)
-                        throw new PanException($"百度上传分片{seq}读取失败：文件被截短（该分片期望 {partLen} 字节，实读 {read}），已中止");
+                        throw new PanException($"파일이 짧아져 {seq + 1}번째 조각을 읽을 수 없습니다({read}/{partLen}바이트).");
                     read += n;
                 }
 
@@ -347,23 +365,20 @@ public sealed class BaiduPanClient : IPanClient
                 using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
                 req.Headers.TryAddWithoutValidation("User-Agent", PanHttp.BaiduNetdiskClientUa);
                 req.Headers.ExpectContinue = false; // .NET 默认发 100-continue，百度边缘不吃
-                var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+                using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
                 // PCS 回包 charset=utf8（无连字符）.NET 不认，手动解码
                 var text = Encoding.UTF8.GetString(await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
                 using var doc = JsonDocument.Parse(text);
                 var root = doc.RootElement;
                 if (root.TryGetProperty("error_code", out var ec) && ec.GetInt32() != 0)
-                {
-                    var emsg = root.TryGetProperty("error_msg", out var em) ? em.GetString() : "";
-                    throw new PanException($"百度上传-分片{seq}失败 error_code={ec.GetInt32()} {emsg}", ec.GetInt32());
-                }
-                progress?.Report(new(fileSize, partOffset + partLen, partCount, seq + 1, "上传分片"));
+                    throw new PanException($"{seq + 1}번째 조각을 업로드하지 못했습니다(바이두 오류 코드 {ec.GetInt32()}).", ec.GetInt32());
+                progress?.Report(new(fileSize, partOffset + partLen, partCount, seq + 1, "파일 전송"));
             }
         }
 
         // ---- 步骤3：create 合并 ----
-        progress?.Report(new(fileSize, fileSize, partCount, partCount, "合并"));
-        var createForm = new FormUrlEncodedContent(new Dictionary<string, string>
+        progress?.Report(new(fileSize, fileSize, partCount, partCount, "업로드 조각 병합"));
+        using var createForm = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["uploadid"] = uploadId,
             ["path"] = targetPath,
@@ -373,12 +388,12 @@ public sealed class BaiduPanClient : IPanClient
             ["block_list"] = blockListJson,
             ["target_path"] = targetDirPath, // 合并的 target_path 不带结尾 "/"
         });
-        var createResp = await Http.PostAsync($"{ApiBase}/api/create", createForm, ct).ConfigureAwait(false);
-        var createText = await createResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var createRoot = JsonDocument.Parse(createText).RootElement;
-        ThrowIfErrno(createRoot, "上传-合并");
+        using var createResp = await Http.PostAsync($"{ApiBase}/api/create", createForm, ct).ConfigureAwait(false);
+        using var createDoc = JsonDocument.Parse(await createResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var createRoot = createDoc.RootElement;
+        ThrowIfErrno(createRoot, "업로드 조각 병합");
         if (!createRoot.TryGetProperty("fs_id", out _))
-            throw new PanException($"百度上传-合并响应异常：{createText[..Math.Min(createText.Length, 300)]}");
+            throw new PanException("바이두가 업로드 완료 후 파일 ID를 반환하지 않았습니다.");
 
         return new PanUploadResult(false, MapFile(createRoot));
     }
@@ -415,16 +430,14 @@ public sealed class BaiduPanClient : IPanClient
         var paramJson = JsonSerializer.Serialize(new { list = listPayload });
         content.Add(new StringContent(paramJson, Encoding.UTF8), "param");
         var url = $"https://pcs.baidu.com/rest/2.0/pcs/file?app_id={PcsAppId}&method={method}";
-        var resp = await Http.PostAsync(url, content, ct).ConfigureAwait(false);
-        var root = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false)).RootElement;
+        using var resp = await Http.PostAsync(url, content, ct).ConfigureAwait(false);
+        using var rootDocument = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
         // PCS 端点错误包裹 error_code；errno 包裹也兼容
         if (root.TryGetProperty("error_code", out var ec) && ec.GetInt32() != 0)
-        {
-            var emsg = root.TryGetProperty("error_msg", out var em) ? em.GetString() : "";
-            throw new PanException($"百度{op}失败 error_code={ec.GetInt32()} {emsg}", ec.GetInt32());
-        }
+            throw new PanException($"{op}에 실패했습니다(바이두 오류 코드 {ec.GetInt32()}).", ec.GetInt32());
         if (root.TryGetProperty("errno", out var en) && en.GetInt32() != 0)
-            throw new PanException($"百度{op}失败 errno={en.GetInt32()}", en.GetInt32());
+            throw new PanException($"{op}에 실패했습니다(바이두 오류 코드 {en.GetInt32()}).", en.GetInt32());
     }
 
     public async Task<PanFile> CreateFolderAsync(PanFile? dir, string name, CancellationToken ct = default)
@@ -432,12 +445,13 @@ public sealed class BaiduPanClient : IPanClient
         var parentPath = (dir?.Path ?? "/").TrimEnd('/');
         if (parentPath == "") parentPath = "/";
         var path = (parentPath == "/" ? "" : parentPath) + "/" + name;
-        var root = JsonDocument.Parse(await Http.GetStringAsync(
-            $"https://pcs.baidu.com/rest/2.0/pcs/file?app_id={PcsAppId}&method=mkdir&path={Uri.EscapeDataString(path)}", ct).ConfigureAwait(false)).RootElement;
+        using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+            $"https://pcs.baidu.com/rest/2.0/pcs/file?app_id={PcsAppId}&method=mkdir&path={Uri.EscapeDataString(path)}", ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
         if (root.TryGetProperty("error_code", out var ec) && ec.GetInt32() != 0)
-            throw new PanException($"百度新建文件夹失败 error_code={ec.GetInt32()}", ec.GetInt32());
+            throw new PanException($"폴더를 만들지 못했습니다(바이두 오류 코드 {ec.GetInt32()}).", ec.GetInt32());
         if (!root.TryGetProperty("fs_id", out var fidEl))
-            throw new PanException("百度新建文件夹响应缺 fs_id");
+            throw new PanException("바이두가 새 폴더의 ID를 반환하지 않았습니다.");
         return new PanFile(
             fidEl.GetInt64().ToString(),
             path, name, 0, true, DateTimeOffset.Now, null, PanProvider.Baidu);
@@ -448,7 +462,7 @@ public sealed class BaiduPanClient : IPanClient
         var parentDir = file.Path.Contains('/') ? file.Path[..file.Path.LastIndexOf('/')] : "";
         if (parentDir == "") parentDir = "/";
         var to = (parentDir == "/" ? "" : parentDir) + "/" + newName;
-        await PcsFileOpAsync("move", new[] { new { from = file.Path, to } }, "重命名", ct).ConfigureAwait(false);
+        await PcsFileOpAsync("move", new[] { new { from = file.Path, to } }, "이름 변경", ct).ConfigureAwait(false);
     }
 
     public async Task MoveAsync(IReadOnlyList<PanFile> files, PanFile? targetDir, CancellationToken ct = default)
@@ -460,7 +474,7 @@ public sealed class BaiduPanClient : IPanClient
             from = f.Path,
             to = (targetPath == "/" ? "" : targetPath) + "/" + f.Name,
         }).ToArray();
-        await PcsFileOpAsync("move", payload, "移动", ct).ConfigureAwait(false);
+        await PcsFileOpAsync("move", payload, "이동", ct).ConfigureAwait(false);
     }
 
     public async Task CopyAsync(IReadOnlyList<PanFile> files, PanFile? targetDir, CancellationToken ct = default)
@@ -473,13 +487,13 @@ public sealed class BaiduPanClient : IPanClient
             from = f.Path,
             to = (targetPath == "/" ? "" : targetPath) + "/" + f.Name,
         }).ToArray();
-        await PcsFileOpAsync("copy", payload, "复制", ct).ConfigureAwait(false);
+        await PcsFileOpAsync("copy", payload, "복사", ct).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(IReadOnlyList<PanFile> files, CancellationToken ct = default)
     {
         var payload = files.Select(f => new { path = f.Path }).ToArray();
-        await PcsFileOpAsync("delete", payload, "删除", ct).ConfigureAwait(false);
+        await PcsFileOpAsync("delete", payload, "삭제", ct).ConfigureAwait(false);
     }
 
     // ============ P2：分享（share/pset 私密分享；百度现行只发带提取码的，未指定时随机生成 4 位） ============
@@ -487,7 +501,7 @@ public sealed class BaiduPanClient : IPanClient
     /// <summary>创建私密分享。路径按 path_list JSON 数组提交，凭 Cookie 鉴权，无需 bdstoken。</summary>
     public async Task<PanShare> CreateShareAsync(PanShareOptions options, CancellationToken ct = default)
     {
-        if (options.Files.Count == 0) throw new PanException("没有可分享的文件", -1);
+        if (options.Files.Count == 0) throw new PanException("공유할 파일이 없습니다.", -1);
         var pwd = options.Passcode;
         if (string.IsNullOrEmpty(pwd))
         {
@@ -496,7 +510,7 @@ public sealed class BaiduPanClient : IPanClient
             pwd = new string(Enumerable.Range(0, 4).Select(_ => chars[Random.Shared.Next(chars.Length)]).ToArray());
         }
         var pathList = "[" + string.Join(",", options.Files.Select(f => JsonSerializer.Serialize(f.Path))) + "]";
-        var body = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var body = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["path_list"] = pathList,
             ["schannel"] = "4",            // 私密分享
@@ -505,13 +519,13 @@ public sealed class BaiduPanClient : IPanClient
             ["pwd"] = pwd,
             ["share_type"] = "9",
         });
-        var resp = await Http.PostAsync("https://pan.baidu.com/share/pset", body, ct).ConfigureAwait(false);
-        var root = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false)).RootElement;
+        using var resp = await Http.PostAsync("https://pan.baidu.com/share/pset", body, ct).ConfigureAwait(false);
+        using var rootDocument = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
         if (root.TryGetProperty("errno", out var en) && en.GetInt32() != 0)
-            throw new PanException($"百度创建分享失败 errno={en.GetInt32()}", en.GetInt32());
-        if (!root.TryGetProperty("link", out var linkEl))
-            throw new PanException("百度创建分享响应缺 link 字段");
-        var link = linkEl.GetString() ?? throw new PanException("百度创建分享响应 link 字段为空");
+            throw new PanException($"공유 링크를 만들지 못했습니다(바이두 오류 코드 {en.GetInt32()}).", en.GetInt32());
+        if (!root.TryGetProperty("link", out var linkEl) || linkEl.GetString() is not { Length: > 0 } link)
+            throw new PanException("바이두가 공유 링크를 반환하지 않았습니다.");
         return new PanShare(
             root.TryGetProperty("shareid", out var sid) ? sid.GetInt64().ToString() : "0",
             link, options.Title, pwd, options.Files.Count,
@@ -528,11 +542,12 @@ public sealed class BaiduPanClient : IPanClient
     {
         if (_bdstoken != null) return _bdstoken;
         var fields = Uri.EscapeDataString("[\"bdstoken\"]");
-        var root = JsonDocument.Parse(await Http.GetStringAsync(
-            $"{ApiBase}/api/gettemplatevariable?clienttype=0&app_id=38824127&web=1&fields={fields}", ct).ConfigureAwait(false)).RootElement;
-        ThrowIfErrno(root, "取 bdstoken");
+        using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+            $"{ApiBase}/api/gettemplatevariable?clienttype=0&app_id=38824127&web=1&fields={fields}", ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
+        ThrowIfErrno(root, "세션 확인");
         _bdstoken = root.GetProperty("result").GetProperty("bdstoken").GetString()
-            ?? throw new PanException("百度转存-bdstoken 为空");
+            ?? throw new PanException("바이두가 공유 저장용 세션 확인값을 반환하지 않았습니다.");
         return _bdstoken;
     }
 
@@ -583,7 +598,7 @@ public sealed class BaiduPanClient : IPanClient
         else
         {
             var m = Regex.Match(url, @"pan\.baidu\.com/s/([0-9A-Za-z_-]+)");
-            if (!m.Success) throw new PanException("不是百度分享链接（应形如 https://pan.baidu.com/s/1… 或 …/share/init?surl=…）");
+            if (!m.Success) throw new PanException("https://pan.baidu.com/s/1… 형식의 바이두 공유 링크를 입력해 주세요.");
             key = m.Groups[1].Value;
         }
         if (!key.StartsWith('1')) key = "1" + key;
@@ -605,19 +620,20 @@ public sealed class BaiduPanClient : IPanClient
                 { ["pwd"] = passcode, ["vcode"] = "", ["vcode_str"] = "" }),
                 Headers = { Referrer = new Uri($"https://pan.baidu.com/s/{key}") },
             };
-            var vResp = await Http.SendAsync(vReq, ct).ConfigureAwait(false);
-            var vRoot = JsonDocument.Parse(await vResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement;
+            using var vResp = await Http.SendAsync(vReq, ct).ConfigureAwait(false);
+            using var vRootDocument = JsonDocument.Parse(await vResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var vRoot = vRootDocument.RootElement;
             var verrno = vRoot.TryGetProperty("errno", out var ve) ? ve.GetInt32() : -1;
             if (verrno != 0)
                 throw new PanException(verrno switch
                 {
-                    -9 or -12 => "提取码错误",
-                    105 => "分享已失效或不存在",
-                    -62 => "该分享被访问次数过多，已触发百度验证，请稍后再试",
-                    _ => $"验证提取码失败 errno={verrno}",
+                    -9 or -12 => "공유 암호가 올바르지 않습니다.",
+                    105 => "공유 링크가 만료되었거나 존재하지 않습니다.",
+                    -62 => "공유 링크 접근이 너무 많아 바이두 인증이 필요합니다. 잠시 후 다시 시도해 주세요.",
+                    _ => $"공유 암호를 확인하지 못했습니다(바이두 오류 코드 {verrno}).",
                 }, verrno);
             if (!vRoot.TryGetProperty("randsk", out var rk) || rk.ValueKind != JsonValueKind.String)
-                throw new PanException("验证提取码响应缺 randsk");
+                throw new PanException("바이두가 공유 암호 확인값을 반환하지 않았습니다.");
             SetCookie("BDCLND", rk.GetString()!);
         }
 
@@ -626,11 +642,12 @@ public sealed class BaiduPanClient : IPanClient
         //    浏览器 UA 页面的字段形态又随页面模板漂移（2026-10-15 实测四种取法全部取不到 fs_id）。
         //    接口口径（同日实测）：shorturlinfo 的 shorturl 要「完整 key（带首字符 1）」；
         //    share/list 的 shorturl 要「去掉首字符 1」，且带提取码的分享必须先 verify 拿到 BDCLND。
-        var siRoot = JsonDocument.Parse(await Http.GetStringAsync(
+        using var siRootDocument = JsonDocument.Parse(await Http.GetStringAsync(
             $"{ApiBase}/api/shorturlinfo?shorturl={key}&web=1&app_id={PanAppId}&channel=chunlei&clienttype=0",
-            ct).ConfigureAwait(false)).RootElement;
+            ct).ConfigureAwait(false));
+        var siRoot = siRootDocument.RootElement;
         if (!siRoot.TryGetProperty("shareid", out var sidEl) || !siRoot.TryGetProperty("uk", out var ukEl))
-            throw new PanException("分享链接无效或已失效");
+            throw new PanException("공유 링크가 올바르지 않거나 만료되었습니다.");
         var shareId = sidEl.GetInt64();
         var shareUk = ukEl.GetInt64();
 
@@ -638,18 +655,19 @@ public sealed class BaiduPanClient : IPanClient
         var skippedInvalid = 0;
         for (var page = 1; ; page++)
         {
-            var listRoot = JsonDocument.Parse(await Http.GetStringAsync(
+            using var listRootDocument = JsonDocument.Parse(await Http.GetStringAsync(
                 $"{ApiBase}/share/list?shorturl={surl}&root=1&web=5&num=100&page={page}&dir=%2F" +
-                $"&channel=chunlei&app_id={PanAppId}&clienttype=0", ct).ConfigureAwait(false)).RootElement;
+                $"&channel=chunlei&app_id={PanAppId}&clienttype=0", ct).ConfigureAwait(false));
+            var listRoot = listRootDocument.RootElement;
             var lerrno = listRoot.TryGetProperty("errno", out var le) ? le.GetInt32() : -1;
             if (lerrno != 0)
                 throw new PanException(lerrno switch
                 {
-                    -9 => "该分享需要提取码（或提取码错误）",
-                    -21 => "分享已被取消或删除",
-                    140 => "分享已失效或不存在",
-                    8001 => "该分享触发了百度验证，请稍后再试",
-                    _ => $"读取分享文件列表失败 errno={lerrno}",
+                    -9 => "공유 암호가 필요하거나 입력한 암호가 올바르지 않습니다.",
+                    -21 => "공유가 취소되었거나 삭제되었습니다.",
+                    140 => "공유 링크가 만료되었거나 존재하지 않습니다.",
+                    8001 => "바이두 인증이 필요한 공유 링크입니다. 잠시 후 다시 시도해 주세요.",
+                    _ => $"공유 파일 목록을 불러오지 못했습니다(바이두 오류 코드 {lerrno}).",
                 }, lerrno);
             if (!listRoot.TryGetProperty("list", out var list) || list.ValueKind != JsonValueKind.Array) break;
             var (pageIds, pageInvalid) = ReadFsIds(list);
@@ -659,7 +677,7 @@ public sealed class BaiduPanClient : IPanClient
             // 按有效数判会误判成「最后一页」提前终止，后续页静默丢失且全程无报错
             if (list.GetArrayLength() < 100) break;
         }
-        if (fsIds.Count == 0) throw new PanException("分享里没有可转存的文件");
+        if (fsIds.Count == 0) throw new PanException("공유 링크에 저장할 파일이 없습니다.");
 
         // 3. 转存：path=目标父目录（须已存在）；ondup=newcopy 同名生成副本不报错；目录 fs_id 一次转即递归整棵子树
         var targetPath = (targetDir?.Path ?? "/").TrimEnd('/');
@@ -673,24 +691,25 @@ public sealed class BaiduPanClient : IPanClient
         };
         // Referer 必须指向分享页：客户端默认的 disk/home 会被当参数错误拒（errno=2，且响应里没有 show_msg 业务字段）
         trReq.Headers.TryAddWithoutValidation("Referer", $"https://pan.baidu.com/s/{key}");
-        var trResp = await Http.SendAsync(trReq, ct).ConfigureAwait(false);
-        var trRoot = JsonDocument.Parse(await trResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement;
+        using var trResp = await Http.SendAsync(trReq, ct).ConfigureAwait(false);
+        using var trRootDocument = JsonDocument.Parse(await trResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var trRoot = trRootDocument.RootElement;
         var terrno = trRoot.TryGetProperty("errno", out var te) ? te.GetInt32() : -1;
         if (terrno != 0)
         {
-            // show_msg 是服务端给的人话（如「文件已存在」= 转存自己分享的文件），有就带上，便于定位
-            var showMsg = trRoot.TryGetProperty("show_msg", out var sm) && sm.ValueKind == JsonValueKind.String
-                ? sm.GetString() : null;
+            // 오류 코드 2에는 여러 의미가 있어 확인된 서버 문구로 파일 충돌을 구분합니다.
+            var alreadyExists = trRoot.TryGetProperty("show_msg", out var sm) &&
+                sm.ValueKind == JsonValueKind.String && sm.GetString() == "文件已存在";
             var reason = terrno switch
             {
-                -4 or -6 => "登录态失效，请重新扫码",
-                -8 or 4 => "目标目录已有同名文件",
-                -10 or 20 => "网盘容量不足",
-                // errno=2 有两义：参数/目录不存在，或转存自己网盘里的文件（服务端 show_msg「文件已存在」）
-                2 => showMsg ?? "参数错误或目标目录不存在",
-                12 => "转存文件数超过限制（免费用户单次约 500 项）",
-                111 => "请求过快，请稍后重试",
-                _ => $"转存失败 errno={terrno}",
+                -4 or -6 => "로그인이 만료되었습니다. QR 코드로 다시 로그인해 주세요.",
+                -8 or 4 => "대상 폴더에 같은 이름의 파일이 있습니다.",
+                -10 or 20 => "넷디스크 저장 공간이 부족합니다.",
+                2 when alreadyExists => "대상 폴더에 같은 이름의 파일이 있습니다.",
+                2 => "공유 저장 요청이 올바르지 않거나 대상 폴더가 존재하지 않습니다.",
+                12 => "한 번에 저장할 수 있는 파일 수를 초과했습니다(무료 계정은 약 500개).",
+                111 => "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+                _ => $"공유 파일을 저장하지 못했습니다(바이두 오류 코드 {terrno}).",
             };
             throw new PanException(reason, terrno);
         }
@@ -701,13 +720,13 @@ public sealed class BaiduPanClient : IPanClient
             foreach (var it in info.EnumerateArray())
                 if (!it.TryGetProperty("errno", out var ie) || ie.GetInt32() == 0) saved++;
             if (saved == 0)
-                throw new PanException("转存全部失败（服务端返回成功状态但无成功条目）");
+                throw new PanException("바이두가 공유 파일을 하나도 저장하지 못했습니다.");
         }
         else
         {
             saved = fsIds.Count; // 响应无 info 数组（历史形态），按请求条目数计
         }
-        return new PanSaveShareResult(targetDir?.Name ?? "根目录", saved, skippedInvalid);
+        return new PanSaveShareResult(targetDir?.Name ?? "루트 폴더", saved, skippedInvalid);
     }
 
     /// <summary>我的分享列表（share/record，时间倒序；不含提取码——百度要查得逐个调 share/surlinfo，不做）。</summary>
@@ -716,10 +735,11 @@ public sealed class BaiduPanClient : IPanClient
         var list = new List<PanShare>();
         for (var page = 1; ; page++)
         {
-            var root = JsonDocument.Parse(await Http.GetStringAsync(
-                $"https://pan.baidu.com/share/record?page={page}&desc=1&order=time", ct).ConfigureAwait(false)).RootElement;
+            using var rootDocument = JsonDocument.Parse(await Http.GetStringAsync(
+                $"https://pan.baidu.com/share/record?page={page}&desc=1&order=time", ct).ConfigureAwait(false));
+            var root = rootDocument.RootElement;
             if (root.TryGetProperty("errno", out var en) && en.GetInt32() != 0)
-                throw new PanException($"百度取分享列表失败 errno={en.GetInt32()}", en.GetInt32());
+                throw new PanException($"공유 목록을 불러오지 못했습니다(바이두 오류 코드 {en.GetInt32()}).", en.GetInt32());
             if (!root.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array) break;
             if (arr.GetArrayLength() == 0) break;
             foreach (var it in arr.EnumerateArray())
@@ -737,7 +757,7 @@ public sealed class BaiduPanClient : IPanClient
                 list.Add(new PanShare(
                     it.TryGetProperty("shareId", out var sid) ? sid.GetInt64().ToString() : "0",
                     shareUrl,
-                    title.Length > 0 ? title : "(未命名)",
+                    title.Length > 0 ? title : "(제목 없음)",
                     null, // 列表响应不含提取码
                     it.TryGetProperty("fsIds", out var fs) ? fs.GetArrayLength() : 0,
                     ctime > 0 ? DateTimeOffset.FromUnixTimeSeconds(ctime) : DateTimeOffset.MinValue,
@@ -751,14 +771,15 @@ public sealed class BaiduPanClient : IPanClient
     /// <summary>取消分享（share/cancel，纯 Cookie 无 query，BaiduProbe 已实测 errno=0）。</summary>
     public async Task DeleteSharesAsync(IReadOnlyList<string> shareIds, CancellationToken ct = default)
     {
-        var body = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var body = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["shareid_list"] = "[" + string.Join(",", shareIds) + "]",
         });
-        var resp = await Http.PostAsync("https://pan.baidu.com/share/cancel", body, ct).ConfigureAwait(false);
-        var root = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false)).RootElement;
+        using var resp = await Http.PostAsync("https://pan.baidu.com/share/cancel", body, ct).ConfigureAwait(false);
+        using var rootDocument = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
         if (root.TryGetProperty("errno", out var en) && en.GetInt32() != 0)
-            throw new PanException($"百度取消分享失败 errno={en.GetInt32()}", en.GetInt32());
+            throw new PanException($"공유를 취소하지 못했습니다(바이두 오류 코드 {en.GetInt32()}).", en.GetInt32());
     }
 
     // ============ P2：离线下载（cloud_dl，参数走 query 无请求体） ============
@@ -771,15 +792,13 @@ public sealed class BaiduPanClient : IPanClient
         if (savePath == "//") savePath = "/";
         var url = $"{CloudDlBase}?method=add_task&app_id={PanAppId}&task_from=0&selected_idx=1" +
                   $"&save_path={Uri.EscapeDataString(savePath)}&source_url={Uri.EscapeDataString(sourceUrl)}";
-        var resp = await Http.PostAsync(url, null, ct).ConfigureAwait(false);
-        var root = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false)).RootElement;
+        using var resp = await Http.PostAsync(url, null, ct).ConfigureAwait(false);
+        using var rootDocument = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false));
+        var root = rootDocument.RootElement;
         if (root.TryGetProperty("error_code", out var ec) && ec.GetInt32() != 0)
-        {
-            var emsg = root.TryGetProperty("error_msg", out var em) ? em.GetString() : "";
-            throw new PanException($"百度离线下载失败 error_code={ec.GetInt32()} {emsg}", ec.GetInt32());
-        }
+            throw new PanException($"클라우드 다운로드를 추가하지 못했습니다(바이두 오류 코드 {ec.GetInt32()}).", ec.GetInt32());
         if (!root.TryGetProperty("task_id", out var taskIdEl))
-            throw new PanException("百度离线下载响应缺 task_id 字段");
+            throw new PanException("바이두가 클라우드 다운로드 작업 ID를 반환하지 않았습니다.");
         var taskId = taskIdEl.GetInt64().ToString();
         return new PanOfflineTask(taskId, "", 0, 0, 1, savePath, sourceUrl, PanProvider.Baidu);
     }
@@ -790,10 +809,11 @@ public sealed class BaiduPanClient : IPanClient
         for (var start = 0; ; start += OfflineTaskPageSize)
         {
             var url = $"{CloudDlBase}?method=list_task&need_task_info=1&status=255&start={start}&limit={OfflineTaskPageSize}&app_id={PanAppId}";
-            var resp = await Http.PostAsync(url, null, ct).ConfigureAwait(false);
-            var root = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false)).RootElement;
+            using var resp = await Http.PostAsync(url, null, ct).ConfigureAwait(false);
+            using var rootDocument = JsonDocument.Parse(await ReadUtf8Async(resp.Content, ct).ConfigureAwait(false));
+            var root = rootDocument.RootElement;
             if (root.TryGetProperty("error_code", out var ec) && ec.GetInt32() != 0)
-                throw new PanException($"百度离线任务列表失败 error_code={ec.GetInt32()}", ec.GetInt32());
+                throw new PanException($"클라우드 다운로드 목록을 불러오지 못했습니다(바이두 오류 코드 {ec.GetInt32()}).", ec.GetInt32());
             if (!root.TryGetProperty("task_info", out var arr) || arr.ValueKind != JsonValueKind.Array) break;
             var count = arr.GetArrayLength();
             foreach (var it in arr.EnumerateArray())

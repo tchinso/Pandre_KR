@@ -54,7 +54,7 @@ public partial class ShareRowViewModel : ViewModelBase
     public string UrlText => Share.ShareUrl;
     public string TimeText => Share.CreatedAt == DateTimeOffset.MinValue
         ? "—" : Share.CreatedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
-    public string CancelText => IsConfirmingCancel ? "确认取消？" : "取消";
+    public string CancelText => IsConfirmingCancel ? "공유 해제 확인" : "공유 해제";
 
     /// <summary>两步防误点：第一次点「取消」变「确认取消？」，第二次才真正取消。</summary>
     [ObservableProperty] private bool _isConfirmingCancel;
@@ -67,21 +67,20 @@ public partial class ShareRowViewModel : ViewModelBase
 /// <summary>单个网盘的浏览面板：导航 + 搜索 + 选择下载 + P2 管理/上传/分享/转存/离线。</summary>
 public partial class PanViewModel : ViewModelBase
 {
-    private readonly PanProvider _provider;
     private readonly DownloadsViewModel _downloads;
 
-    // 目录栈（root=null 表示根目录）
-    private readonly System.Collections.Generic.List<PanFile?> _dirStack = new() { null };
+    private IReadOnlyList<PanFile?> _dirStack = [null];
     private bool _isSearchMode; // 当前列表是搜索结果（无父目录，Up 退回目录列表）
+    private int _sessionRevision;
 
-    public PanViewModel(PanProvider provider, DownloadsViewModel downloads)
+    public PanViewModel(DownloadsViewModel downloads)
     {
-        _provider = provider;
         _downloads = downloads;
         SelectedFiles.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasSelection));
             OnPropertyChanged(nameof(HasSingleSelection));
+            OnPropertyChanged(nameof(CanDownloadSelection));
         };
         // 功能开关在设置页改动后，本页工具栏可见性要跟着变
         AppServices.FeatureFlagsChanged += OnFeatureFlagsChanged;
@@ -96,46 +95,57 @@ public partial class PanViewModel : ViewModelBase
 
     /// <summary>「转存」按钮可见性（全局开关）。</summary>
     public bool ShowSaveShareButton => AppServices.ShowSaveShare;
-    /// <summary>「离线下载」按钮可见性（全局开关 + 仅百度支持）。</summary>
-    public bool ShowOfflineDownloadButton => AppServices.ShowOfflineDownload && IsBaidu;
+    public bool ShowOfflineDownloadButton => AppServices.ShowOfflineDownload;
     /// <summary>「分享管理」按钮可见性（全局开关）。</summary>
     public bool ShowShareManageButton => AppServices.ShowShareManage;
 
-    public string Title => _provider == PanProvider.Baidu ? "百度网盘" : "夸克网盘";
-    /// <summary>离线下载仅百度支持。</summary>
-    public bool IsBaidu => _provider == PanProvider.Baidu;
     public bool HasSelection => SelectedFiles.Count > 0;
     public bool HasSingleSelection => SelectedFiles.Count == 1;
+    public bool CanDownloadSelection => HasSelection && !IsQueuingDownload && !IsLoading;
 
     public ObservableCollection<FileRowViewModel> Files { get; } = new();
     public ObservableCollection<FileRowViewModel> SelectedFiles { get; } = new();
 
     [ObservableProperty] private string _pathText = "/";
     [ObservableProperty] private string _searchText = "";
-    [ObservableProperty] private bool _isLoading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDownloadSelection))]
+    private bool _isLoading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDownloadSelection))]
+    private bool _isQueuingDownload;
     [ObservableProperty] private string _statusMessage = "";
     [ObservableProperty] private bool _canGoUp;
 
-    private bool IsLoggedIn => _provider == PanProvider.Baidu
-        ? AppServices.Baidu.IsAuthenticated : AppServices.Quark.IsAuthenticated;
-
-    private IPanClient Client => _provider == PanProvider.Baidu
-        ? (IPanClient)AppServices.Baidu : AppServices.Quark;
+    private bool IsLoggedIn => Client.IsAuthenticated;
+    private IPanClient Client => AppServices.Baidu;
 
     /// <summary>进入此页面时（登录态可能刚变化）。</summary>
     public async Task ActivateAsync()
     {
         if (!IsLoggedIn)
         {
-            StatusMessage = "未登录：点右上角「扫码登录」";
+            StatusMessage = "오른쪽 위의 QR 로그인 버튼을 눌러 로그인하세요.";
             Files.Clear();
             return;
         }
         if (Files.Count == 0) await RefreshAsync();
     }
 
-    /// <summary>外部触发刷新（例如刚扫码登录成功）。</summary>
-    public Task ReloadAsync() => LoadCurrentAsync();
+    public async Task ReloadAfterSessionChangeAsync()
+    {
+        _sessionRevision++;
+        _dirStack = [null];
+        _isSearchMode = false;
+        PathText = "/";
+        SearchText = "";
+        CanGoUp = false;
+        Files.Clear();
+        SelectedFiles.Clear();
+        DialogShares.Clear();
+        DialogCancel();
+        await ActivateAsync();
+    }
 
     [RelayCommand]
     private async Task RefreshAsync() => await LoadCurrentAsync();
@@ -143,129 +153,124 @@ public partial class PanViewModel : ViewModelBase
     [RelayCommand]
     private async Task UpAsync()
     {
-        // 加载中禁止再入（Up/Open/Search 三入口同一口径）：AsyncRelayCommand 默认不挡并发执行，
-        // 加载中连点/回车连发会重复推目录栈、并发重建列表，造成目录栈重复项与列表错位
         if (IsLoading) return;
         if (_isSearchMode)
         {
-            // 搜索结果的「上一级」= 退回目录列表（搜索结果没有父目录；
-            // 此前 CanGoUp=true 与栈深度守卫脱节，点「上一级」无动作）
-            _isSearchMode = false;
-            await LoadCurrentAsync();
+            await LoadDirectoryAsync(_dirStack);
             return;
         }
         if (_dirStack.Count > 1)
-        {
-            _dirStack.RemoveAt(_dirStack.Count - 1);
-            await LoadCurrentAsync();
-        }
+            await LoadDirectoryAsync(_dirStack.Take(_dirStack.Count - 1).ToArray());
     }
 
     [RelayCommand]
     private async Task OpenAsync(FileRowViewModel? row)
     {
-        if (row == null || !row.File.IsDirectory) return;
-        if (IsLoading) return;   // 加载中禁再入，理由见 UpAsync
-        if (_isSearchMode)
-        {
-            // 搜索结果里打开目录：目录栈无法表达「搜索上下文的父链」，
-            // 以根为底直接进入该目录，避免路径栏拼出假父链
-            _dirStack.Clear();
-            _dirStack.Add(null);
-            _dirStack.Add(row.File);
-            _isSearchMode = false;
-            await LoadCurrentAsync();
-            return;
-        }
-        _dirStack.Add(row.File);
-        await LoadCurrentAsync();
+        if (row == null || !row.File.IsDirectory || IsLoading) return;
+        IReadOnlyList<PanFile?> destination = _isSearchMode ? [null, row.File] : [.. _dirStack, row.File];
+        await LoadDirectoryAsync(destination);
     }
 
     [RelayCommand]
     private async Task SearchAsync()
     {
-        if (IsLoading) return;   // 加载中禁再入，理由见 UpAsync
-        if (string.IsNullOrWhiteSpace(SearchText)) { await LoadCurrentAsync(); return; }
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
+        if (IsLoading) return;
+        var searchTerm = SearchText.Trim();
+        if (searchTerm.Length == 0) { await LoadDirectoryAsync(_dirStack); return; }
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
+        var revision = _sessionRevision;
         IsLoading = true;
-        StatusMessage = $"搜索「{SearchText}」…";
+        StatusMessage = $"‘{searchTerm}’ 검색 중…";
         try
         {
-            var items = await Client.SearchAsync(SearchText.Trim(), CancellationToken.None);
+            var items = await Client.SearchAsync(searchTerm, CancellationToken.None);
+            if (revision != _sessionRevision) return;
             RebuildRows(items);
-            PathText = $"搜索: {SearchText}";
+            PathText = $"검색 결과: {searchTerm}";
             _isSearchMode = true;
             CanGoUp = true;
-            StatusMessage = $"共 {items.Count} 条结果";
+            StatusMessage = $"검색 결과 {items.Count}개";
         }
-        catch (PanException ex) { StatusMessage = $"搜索失败：{ex.Message}"; }
-        catch (Exception ex) { StatusMessage = $"搜索异常：{ex.Message}"; }
+        catch (Exception ex) { StatusMessage = $"검색 실패: {PanException.Describe(ex)}"; }
         finally { IsLoading = false; }
     }
 
     [RelayCommand]
     private async Task DownloadSelectedAsync()
     {
-        var files = SelectedFiles.Select(r => r.File).Where(f => !f.IsDirectory).ToArray();
-        if (files.Length == 0) { StatusMessage = "请先勾选要下载的文件"; return; }
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
-        IsLoading = true;
-        StatusMessage = "正在取下载链…";
-        try
+        if (!CanDownloadSelection) return;
+        var selection = SelectedFiles.Select(row => row.File).ToArray();
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
+
+        if (selection.Any(item => item.IsDirectory))
         {
-            var links = await Client.GetDownloadLinksAsync(files);
-            var dir = AppServices.DownloadDir;
-            // 逐条入队：一条失败不吞掉其余，成功/失败计数如实展示
-            var ok = 0; var failed = 0; string? lastError = null;
-            foreach (var l in links)
-            {
-                try { await AppServices.Downloads.EnqueueAsync(l, dir); ok++; }
-                catch (Exception ex) { failed++; lastError = ex.Message; }
-            }
-            StatusMessage = failed == 0
-                ? $"已加入下载：{ok} 个文件 → {dir}"
-                : $"已加入下载：{ok} 个文件，{failed} 个失败{(lastError != null ? $"（如：{lastError}）" : "")} → {dir}";
-            _downloads.Refresh();
+            OpenDialog(PanDialogKind.Confirm, "폴더 다운로드",
+                text: "선택한 폴더의 파일과 하위 폴더도 다운로드합니다. 계속할까요?",
+                action: (_, _) => EnqueueDownloadAsync(selection));
+            return;
         }
-        catch (PanException ex) { StatusMessage = $"取下载链失败：{ex.Message}"; }
-        catch (Exception ex) { StatusMessage = $"下载加入失败：{ex.Message}"; }
-        finally { IsLoading = false; }
+
+        await EnqueueDownloadAsync(selection);
     }
 
-    private async Task LoadCurrentAsync()
+    private async Task EnqueueDownloadAsync(IReadOnlyList<PanFile> selection)
     {
-        // 搜索模式下做完文件操作：刷新搜索结果而非静默切回目录列表；
-        // 搜索词已被清空则顺势退回目录模式
-        if (_isSearchMode)
-        {
-            if (!string.IsNullOrWhiteSpace(SearchText)) { await SearchAsync(); return; }
-            _isSearchMode = false;
-        }
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
-        IsLoading = true;
-        StatusMessage = "加载中…";
+        IsQueuingDownload = true;
+        StatusMessage = "다운로드 대기열에 추가하는 중…";
         try
         {
-            var dir = _dirStack[^1];
-            var items = await Client.ListAsync(dir, CancellationToken.None);
+            var dir = AppServices.DownloadDir;
+            var result = await AppServices.Downloads.EnqueueSelectionAsync(Client, selection, dir);
+            var summary = $"다운로드 대기열에 파일 {result.QueuedFiles}개 추가";
+            if (result.PreparedFolders > 0) summary += $", 폴더 {result.PreparedFolders}개 준비";
+            if (result.FailedItems > 0) summary += $", 실패 {result.FailedItems}개 ({result.LastError})";
+            StatusMessage = $"{summary} → {dir}";
+        }
+        catch (Exception ex) { StatusMessage = $"다운로드 추가 실패: {PanException.Describe(ex)}"; }
+        finally
+        {
+            IsQueuingDownload = false;
+            _downloads.Refresh();
+        }
+    }
+
+    private Task LoadCurrentAsync()
+    {
+        return _isSearchMode && !string.IsNullOrWhiteSpace(SearchText)
+            ? SearchAsync()
+            : LoadDirectoryAsync(_dirStack);
+    }
+
+    private async Task LoadDirectoryAsync(IReadOnlyList<PanFile?> destination)
+    {
+        if (IsLoading) return;
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
+        var revision = _sessionRevision;
+        IsLoading = true;
+        StatusMessage = "불러오는 중…";
+        try
+        {
+            var items = await Client.ListAsync(destination[^1], CancellationToken.None);
+            if (revision != _sessionRevision) return;
+            _dirStack = destination;
             RebuildRows(items);
             PathText = _dirStack.Count <= 1 ? "/" : "/ " + string.Join(" / ", _dirStack.Skip(1).Select(d => d?.Name ?? "?"));
             _isSearchMode = false;
             CanGoUp = _dirStack.Count > 1;
-            StatusMessage = $"共 {items.Count} 项";
+            StatusMessage = $"항목 {items.Count}개";
         }
         catch (PanException ex) when (ex.IsAuthExpired)
         {
-            StatusMessage = "登录已过期，点右上角重新扫码";
+            StatusMessage = "로그인 세션이 만료되었습니다. QR 코드로 다시 로그인하세요.";
             Files.Clear();
         }
-        catch (PanException ex) { StatusMessage = $"加载失败：{ex.Message}"; }
-        catch (Exception ex) { StatusMessage = $"加载异常：{ex.Message}"; }
+        catch (Exception ex) { StatusMessage = $"불러오기 실패: {PanException.Describe(ex)}"; }
         finally { IsLoading = false; }
     }
 
     private void RebuildRows(IReadOnlyList<PanFile> items)
     {
+        SelectedFiles.Clear();
         Files.Clear();
         // 目录排前、文件名排序（服务端已排，但搜索/合并时保底）
         foreach (var f in items.OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name))
@@ -280,28 +285,29 @@ public partial class PanViewModel : ViewModelBase
     /// <summary>上传若干本地文件到当前目录（由视图文件选择器驱动，逐个上传并刷新）。</summary>
     public async Task UploadFilesAsync(IReadOnlyList<string> paths)
     {
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
         if (paths.Count == 0) return;
-        if (IsUploading) { StatusMessage = "已有上传在进行中，请等它完成"; return; }   // 并发守卫
+        if (IsUploading) { StatusMessage = "진행 중인 업로드가 완료될 때까지 기다려 주세요."; return; }   // 并发守卫
+        var destination = _dirStack[^1];
         IsUploading = true;
         try
         {
             for (var i = 0; i < paths.Count; i++)
             {
                 var name = System.IO.Path.GetFileName(paths[i]);
+                var number = i + 1;
                 var progress = new Progress<PanUploadProgress>(p =>
-                    UploadProgressText = $"[{i + 1}/{paths.Count}] {name}：{p.Phase} " +
+                    UploadProgressText = $"[{number}/{paths.Count}] {name}: {p.Phase} " +
                         (p.TotalBytes > 0 ? $"{p.DoneBytes * 100 / Math.Max(p.TotalBytes, 1)}%" : ""));
-                var result = await Client.UploadAsync(paths[i], _dirStack[^1], progress);
+                var result = await Client.UploadAsync(paths[i], destination, progress);
                 UploadProgressText = result.Rapid
-                    ? $"[{i + 1}/{paths.Count}] {name}：秒传命中"
-                    : $"[{i + 1}/{paths.Count}] {name}：完成";
+                    ? $"[{i + 1}/{paths.Count}] {name}: 즉시 업로드 완료"
+                    : $"[{i + 1}/{paths.Count}] {name}: 완료";
             }
-            StatusMessage = $"上传完成：{paths.Count} 个文件";
+            StatusMessage = $"파일 {paths.Count}개 업로드 완료";
             await LoadCurrentAsync();
         }
-        catch (PanException ex) { StatusMessage = $"上传失败：{ex.Message}"; }
-        catch (Exception ex) { StatusMessage = $"上传异常：{ex.Message}"; }
+        catch (Exception ex) { StatusMessage = $"업로드 실패: {PanException.Describe(ex)}"; }
         finally { IsUploading = false; UploadProgressText = ""; }
     }
 
@@ -360,8 +366,7 @@ public partial class PanViewModel : ViewModelBase
         _dialogAction = null; IsDialogOpen = false;
         if (action == null) return;
         try { await action(i1, i2); }
-        catch (PanException ex) { StatusMessage = ex.Message; }
-        catch (Exception ex) { StatusMessage = $"操作异常：{ex.Message}"; }
+        catch (Exception ex) { StatusMessage = $"작업 실패: {PanException.Describe(ex)}"; }
     }
 
     [RelayCommand]
@@ -370,14 +375,18 @@ public partial class PanViewModel : ViewModelBase
     // ---- 各操作入口 ----
 
     [RelayCommand]
-    private void NewFolder() => OpenDialog(PanDialogKind.Input, "新建文件夹", wm1: "文件夹名称",
-        action: async (name, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(name)) return;
-            await Client.CreateFolderAsync(_dirStack[^1], name.Trim());
-            await LoadCurrentAsync();
-            StatusMessage = $"已新建「{name.Trim()}」";
-        });
+    private void NewFolder()
+    {
+        var destination = _dirStack[^1];
+        OpenDialog(PanDialogKind.Input, "새 폴더", wm1: "폴더 이름",
+            action: async (name, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(name)) return;
+                await Client.CreateFolderAsync(destination, name.Trim());
+                await LoadCurrentAsync();
+                StatusMessage = $"‘{name.Trim()}’ 폴더를 만들었습니다.";
+            });
+    }
 
     [RelayCommand]
     private void RenameSelected()
@@ -385,13 +394,13 @@ public partial class PanViewModel : ViewModelBase
         var row = SelectedFiles.FirstOrDefault();
         if (row == null) return;
         var file = row.File;
-        OpenDialog(PanDialogKind.Input, "重命名", wm1: "新名称", input1: file.Name,
+        OpenDialog(PanDialogKind.Input, "이름 변경", wm1: "새 이름", input1: file.Name,
             action: async (name, _) =>
             {
                 if (string.IsNullOrWhiteSpace(name) || name.Trim() == file.Name) return;
                 await Client.RenameAsync(file, name.Trim());
                 await LoadCurrentAsync();
-                StatusMessage = $"已重命名为「{name.Trim()}」";
+                StatusMessage = $"이름을 ‘{name.Trim()}’(으)로 변경했습니다.";
             });
     }
 
@@ -400,15 +409,15 @@ public partial class PanViewModel : ViewModelBase
     {
         var files = SelectedFiles.Select(r => r.File).ToArray();
         if (files.Length == 0) return;
-        OpenDialog(PanDialogKind.Confirm, "删除确认",
-            text: $"将删除 {files.Length} 项（移入回收站）：\n" +
+        OpenDialog(PanDialogKind.Confirm, "삭제 확인",
+            text: $"항목 {files.Length}개를 휴지통으로 이동할까요?\n" +
                   string.Join("\n", files.Take(5).Select(f => "· " + f.Name)) +
-                  (files.Length > 5 ? $"\n… 等共 {files.Length} 项" : ""),
+                  (files.Length > 5 ? $"\n… 외 {files.Length - 5}개" : ""),
             action: async (_, _) =>
             {
                 await Client.DeleteAsync(files);
                 await LoadCurrentAsync();
-                StatusMessage = $"已删除 {files.Length} 项";
+                StatusMessage = $"항목 {files.Length}개를 삭제했습니다.";
             });
     }
 
@@ -416,13 +425,12 @@ public partial class PanViewModel : ViewModelBase
     private void ShareSelected()
     {
         var files = SelectedFiles.Select(r => r.File).ToArray();
-        if (files.Length == 0) { StatusMessage = "请先勾选要分享的文件"; return; }
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
-        var folders = files.Count(f => f.IsDirectory);
-        var title = files[0].Name + (files.Length > 1 ? $" 等{files.Length}项" : "");
-        OpenDialog(PanDialogKind.TwoInput, "创建分享",
-            wm1: "提取码（4 位字母/数字，留空随机生成）",
-            wm2: "有效期（留空/0=永久；1/7/30 天）",
+        if (files.Length == 0) { StatusMessage = "공유할 항목을 선택하세요."; return; }
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
+        var title = files[0].Name + (files.Length > 1 ? $" 외 {files.Length - 1}개" : "");
+        OpenDialog(PanDialogKind.TwoInput, "공유 링크 만들기",
+            wm1: "접근 코드 (영문·숫자 4자, 비우면 자동 생성)",
+            wm2: "유효 기간 (0 또는 비워 두면 무제한, 1·7·30일)",
             action: async (pwd, expire) =>
             {
                 var code = pwd.Trim();
@@ -430,7 +438,7 @@ public partial class PanViewModel : ViewModelBase
                 {
                     if (code.Length != 4 || !System.Text.RegularExpressions.Regex.IsMatch(code, "^[a-zA-Z0-9]{4}$"))
                     {
-                        StatusMessage = "提取码需为 4 位字母或数字，已取消";
+                        StatusMessage = "접근 코드를 영문 또는 숫자 4자로 입력하세요.";
                         return;
                     }
                     code = code.ToLowerInvariant();
@@ -440,22 +448,21 @@ public partial class PanViewModel : ViewModelBase
                     int.TryParse(expireText, out var d) ? d : -1;
                 if (expireDays is not (0 or 1 or 7 or 30))
                 {
-                    StatusMessage = "有效期只能是 0(永久)/1/7/30 天，已取消";
+                    StatusMessage = "유효 기간에 0(무제한), 1, 7, 30 중 하나를 입력하세요.";
                     return;
                 }
-                IsLoading = true; StatusMessage = "正在创建分享…";
+                IsLoading = true; StatusMessage = "공유 링크를 만드는 중…";
                 try
                 {
                     var share = await Client.CreateShareAsync(
                         new PanShareOptions(files, title, expireDays, code.Length == 0 ? null : code));
                     var url = share.Passcode != null && !share.ShareUrl.Contains("?pwd=")
                         ? $"{share.ShareUrl}?pwd={share.Passcode}" : share.ShareUrl;
-                    var period = expireDays == 0 ? "永久有效" : $"有效期 {expireDays} 天";
-                    OpenDialog(PanDialogKind.Text, $"分享链接（{period}）", text: url);
-                    StatusMessage = "分享已创建";
+                    var period = expireDays == 0 ? "기한 없음" : $"유효 기간 {expireDays}일";
+                    OpenDialog(PanDialogKind.Text, $"공유 링크 ({period})", text: url);
+                    StatusMessage = "공유 링크를 만들었습니다.";
                 }
-                catch (PanException ex) { StatusMessage = $"创建分享失败：{ex.Message}"; }
-                catch (Exception ex) { StatusMessage = $"分享异常：{ex.Message}"; }
+                catch (Exception ex) { StatusMessage = $"공유 링크 만들기 실패: {PanException.Describe(ex)}"; }
                 finally { IsLoading = false; }
             });
     }
@@ -463,18 +470,17 @@ public partial class PanViewModel : ViewModelBase
     [RelayCommand]
     private async Task ShareManageAsync()
     {
-        if (!IsLoggedIn) { StatusMessage = "未登录"; return; }
-        IsLoading = true; StatusMessage = "正在获取分享列表…";
+        if (!IsLoggedIn) { StatusMessage = "로그인이 필요합니다."; return; }
+        IsLoading = true; StatusMessage = "공유 목록을 불러오는 중…";
         try
         {
             var shares = await Client.ListSharesAsync();
             DialogShares.Clear();
             foreach (var s in shares) DialogShares.Add(new ShareRowViewModel(s, row => CancelShareAsync(row)));
-            OpenDialog(PanDialogKind.Shares, "我的分享");
-            StatusMessage = $"共 {shares.Count} 条分享";
+            OpenDialog(PanDialogKind.Shares, "내 공유");
+            StatusMessage = $"공유 링크 {shares.Count}개";
         }
-        catch (PanException ex) { StatusMessage = ex.Message; }
-        catch (Exception ex) { StatusMessage = $"取分享列表异常：{ex.Message}"; }
+        catch (Exception ex) { StatusMessage = $"공유 목록을 불러올 수 없습니다: {PanException.Describe(ex)}"; }
         finally { IsLoading = false; }
     }
 
@@ -486,42 +492,51 @@ public partial class PanViewModel : ViewModelBase
         {
             await Client.DeleteSharesAsync([row.Share.ShareId]);
             DialogShares.Remove(row);
-            StatusMessage = $"已取消分享「{row.Share.Title}」";
+            StatusMessage = $"‘{row.Share.Title}’ 공유를 해제했습니다.";
         }
-        catch (PanException ex) { StatusMessage = ex.Message; row.IsConfirmingCancel = false; }
-        catch (Exception ex) { StatusMessage = $"取消分享异常：{ex.Message}"; row.IsConfirmingCancel = false; }
+        catch (Exception ex)
+        {
+            StatusMessage = $"공유 해제 실패: {PanException.Describe(ex)}";
+            row.IsConfirmingCancel = false;
+        }
     }
 
     [RelayCommand]
-    private void SaveShare() => OpenDialog(PanDialogKind.TwoInput, "转存分享链接",
-        wm1: "夸克链接 / 百度链接（/s/1… 或 share/init?surl=…）",
-        wm2: "提取码（链接含 pwd 可留空）",
-        action: async (url, pwd) =>
-        {
-            if (string.IsNullOrWhiteSpace(url)) return;
-            var link = url.Trim();
-            var code = pwd.Trim();
-            // 提取码留空时从链接里取：百度两种形态都出现在 URL 里（/s/xxx?pwd= 与
-            // share/init?surl=xxx&pwd=，后者是网页「复制链接」的实际形态，pwd 前是 & 不是 ?）
-            if (code.Length == 0)
+    private void SaveShare()
+    {
+        var destination = _dirStack[^1];
+        OpenDialog(PanDialogKind.TwoInput, "공유받은 파일 저장",
+            wm1: "바이두 넷디스크 공유 링크",
+            wm2: "접근 코드 (링크에 포함되어 있으면 생략 가능)",
+            action: async (url, pwd) =>
             {
-                var mp = System.Text.RegularExpressions.Regex.Match(link, @"[?&]pwd=([^&\s]+)");
-                if (mp.Success) code = mp.Groups[1].Value;
-            }
-            var res = await Client.SaveShareAsync(link, code.Length == 0 ? null : code, _dirStack[^1]);
-            await LoadCurrentAsync();
-            StatusMessage = res.SkippedInvalid > 0
-                ? $"已转存 {res.SavedCount} 项 → {res.SavedToDirName}（另有 {res.SkippedInvalid} 条无效条目未转存）"
-                : $"已转存 {res.SavedCount} 项 → {res.SavedToDirName}";
-        });
+                if (string.IsNullOrWhiteSpace(url)) return;
+                var link = url.Trim();
+                var code = pwd.Trim();
+                // Baidu link formats may place pwd first or after surl.
+                if (code.Length == 0)
+                {
+                    var mp = System.Text.RegularExpressions.Regex.Match(link, @"[?&]pwd=([^&\s]+)");
+                    if (mp.Success) code = mp.Groups[1].Value;
+                }
+                var res = await Client.SaveShareAsync(link, code.Length == 0 ? null : code, destination);
+                await LoadCurrentAsync();
+                StatusMessage = res.SkippedInvalid > 0
+                    ? $"항목 {res.SavedCount}개 저장, 유효하지 않은 항목 {res.SkippedInvalid}개 건너뜀 → {res.SavedToDirName}"
+                    : $"항목 {res.SavedCount}개 저장 → {res.SavedToDirName}";
+            });
+    }
 
     [RelayCommand]
-    private void OfflineDownload() => OpenDialog(PanDialogKind.Input, "离线下载（百度）",
-        wm1: "magnet / ed2k 链接",
-        action: async (url, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(url)) return;
-            var t = await Client.AddOfflineTaskAsync(url.Trim(), _dirStack[^1]);
-            StatusMessage = $"已添加离线任务（id={t.TaskId}），完成后会出现在 {t.SavePath}";
-        });
+    private void OfflineDownload()
+    {
+        var destination = _dirStack[^1];
+        OpenDialog(PanDialogKind.Input, "오프라인 다운로드", wm1: "마그넷 또는 eD2k 링크",
+            action: async (url, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(url)) return;
+                var task = await Client.AddOfflineTaskAsync(url.Trim(), destination);
+                StatusMessage = $"오프라인 다운로드 작업 {task.TaskId} 추가. 완료 후 저장 위치: {task.SavePath}";
+            });
+    }
 }

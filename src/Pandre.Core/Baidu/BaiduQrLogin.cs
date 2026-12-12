@@ -27,23 +27,23 @@ public sealed partial class BaiduQrLogin : IQrLoginFlow
 
     public async Task<QrCodePayload> GetQrCodeAsync(CancellationToken ct = default)
     {
-        var json = JsonDocument.Parse(await _http.GetStringAsync(
+        using var json = JsonDocument.Parse(await _http.GetStringAsync(
             $"https://passport.baidu.com/v2/api/getqrcode?lp=pc&qrloginfrom=pc&qrcode=1&apiver=v3&tt={Ts()}&tpl=netdisk", ct).ConfigureAwait(false));
-        if (!json.RootElement.TryGetProperty("sign", out var signEl))
-            throw new PanException("百度 getqrcode 响应缺 sign 字段");
-        _sign = signEl.GetString() ?? throw new PanException("百度 getqrcode 未返回 sign");
-        if (!json.RootElement.TryGetProperty("imgurl", out var imgEl))
-            throw new PanException("百度 getqrcode 响应缺 imgurl 字段");
-        var imgurl = imgEl.GetString()!.Replace("\\/", "/");
+        if (!json.RootElement.TryGetProperty("sign", out var signEl) || signEl.GetString() is not { Length: > 0 } sign)
+            throw new PanException("바이두가 QR 코드 확인값을 반환하지 않았습니다.");
+        _sign = sign;
+        if (!json.RootElement.TryGetProperty("imgurl", out var imgEl) || imgEl.GetString() is not { Length: > 0 } imageUrl)
+            throw new PanException("바이두가 QR 코드 이미지 주소를 반환하지 않았습니다.");
+        var imgurl = imageUrl.Replace("\\/", "/");
         if (!imgurl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             imgurl = "https://" + imgurl.TrimStart('/');
         var png = await _http.GetByteArrayAsync(imgurl, ct).ConfigureAwait(false);
-        return new QrCodePayload(png, null, "用「百度网盘 App」或「百度 App」扫码");
+        return new QrCodePayload(png, "바이두 넷디스크 또는 바이두 앱에서 QR 코드를 스캔해 주세요.");
     }
 
     public async Task<PanCredential> WaitAsync(IProgress<QrLoginState>? progress = null, CancellationToken ct = default)
     {
-        if (_sign == null) throw new InvalidOperationException("先调用 GetQrCodeAsync");
+        if (_sign == null) throw new PanException("로그인용 QR 코드를 먼저 생성해 주세요.");
         progress?.Report(QrLoginState.Waiting);
 
         string? ticket = null;
@@ -61,19 +61,19 @@ public sealed partial class BaiduQrLogin : IQrLoginFlow
                 netFailStreak = 0;
             }
             catch (HttpRequestException) when (++netFailStreak <= 5) { continue; }   // 长轮询本身会超时断连，重试即可
-            catch (HttpRequestException ex)
+            catch (HttpRequestException)
             {
                 // 第 6 次起不再裸透传：按网络故障收尾，原因并入消息
-                throw new PanException($"百度扫码轮询连续网络失败，已按网络故障收尾（{ex.Message}）");
+                throw new PanException("QR 코드 확인 중 네트워크 오류가 반복되었습니다. 연결을 확인하고 다시 시도해 주세요.");
             }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested) { continue; }
 
-            var uni = JsonDocument.Parse(raw);
+            using var uni = JsonDocument.Parse(raw);
             var cv = uni.RootElement.TryGetProperty("channel_v", out var cve) ? cve.GetString() ?? "" : "";
             if (cv.Length == 0) continue;
-            var cvj = JsonDocument.Parse(cv.Replace("\\/", "/"));
+            using var cvj = JsonDocument.Parse(cv.Replace("\\/", "/"));
             if (!cvj.RootElement.TryGetProperty("status", out var statusEl))
-                throw new PanException("百度扫码轮询响应缺 status 字段");
+                throw new PanException("바이두가 QR 코드 인증 상태를 반환하지 않았습니다.");
             var status = statusEl.GetInt32();
             if (status is 0 or 1) unknownStreak = 0; // 已知状态拍归零，只统计真正连续的未知拍
             if (status == 1)
@@ -86,14 +86,14 @@ public sealed partial class BaiduQrLogin : IQrLoginFlow
             {
                 // 未知状态码透传：连续多次未知按错误终止，避免静默空转到超时
                 if (++unknownStreak >= 3)
-                    throw new PanException($"百度扫码轮询返回未知状态码 {status}");
+                    throw new PanException($"바이두가 알 수 없는 QR 코드 인증 상태({status})를 반환했습니다.");
             }
         }
 
         if (ticket == null)
         {
             progress?.Report(QrLoginState.Expired);
-            throw new PanException("二维码超时未确认");
+            throw new PanException("QR 코드가 만료되었습니다. 다시 시도해 주세요.");
         }
 
         // 用票据换 BDUSS：返回 200 伪 JSON（单引号 + &quot; 转义），正则抽取
@@ -102,7 +102,7 @@ public sealed partial class BaiduQrLogin : IQrLoginFlow
         var mBduss = BdussRegex().Match(loginBody);
         var mStoken = StokenRegex().Match(loginBody);
         if (!mBduss.Success || !mStoken.Success)
-            throw new PanException("扫码确认后未能从响应抽取 BDUSS/STOKEN");
+            throw new PanException("QR 코드를 확인했지만 바이두 로그인 정보를 받지 못했습니다.");
 
         // 顺手尽力抽个用户名做展示
         var mName = UsernameRegex().Match(loginBody);

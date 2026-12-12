@@ -10,16 +10,13 @@
       <!-- 个性化分组 -->
       <Border Classes="card">
         <StackPanel Spacing="4">
-          <TextBlock Classes="card-title" Text="个性化" Margin="0,0,0,8"/>
+          <TextBlock Classes="card-title" Text="개인 설정" Margin="0,0,0,8"/>
 
           <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,8">
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.DarkTheme}"
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <StackPanel Grid.Column="1">
-              <TextBlock Text="应用主题"/>
-              <TextBlock Classes="secondary" Text="更改应用程序的外观"/>
-            </StackPanel>
+            <TextBlock Grid.Column="1" Text="테마" VerticalAlignment="Center"/>
             <ComboBox Grid.Column="2" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding SelectedTheme}"
                       MinWidth="170" VerticalAlignment="Center">
               <ComboBox.ItemTemplate>
@@ -34,10 +31,7 @@
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.DarkTheme}"
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <StackPanel Grid.Column="1">
-              <TextBlock Text="窗口背景透明材质"/>
-              <TextBlock Classes="secondary" Text="设置窗口背景透明效果和透明材质"/>
-            </StackPanel>
+            <TextBlock Grid.Column="1" Text="창 배경 효과" VerticalAlignment="Center"/>
             <ComboBox Grid.Column="2" ItemsSource="{Binding MaterialOptions}" SelectedItem="{Binding SelectedMaterial}"
                       MinWidth="170" VerticalAlignment="Center">
               <ComboBox.ItemTemplate>
@@ -51,10 +45,7 @@
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.Dismiss}"
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <StackPanel Grid.Column="1">
-              <TextBlock Text="关闭按钮行为"/>
-              <TextBlock Classes="secondary" Text="点击标题栏关闭按钮时执行的操作"/>
-            </StackPanel>
+            <TextBlock Grid.Column="1" Text="닫기 버튼 동작" VerticalAlignment="Center"/>
             <ComboBox Grid.Column="2" ItemsSource="{Binding CloseBehaviorOptions}" SelectedItem="{Binding SelectedCloseBehavior}"
                       MinWidth="170" VerticalAlignment="Center">
               <ComboBox.ItemTemplate>
@@ -70,17 +61,14 @@
       <!-- 功能开关分组 -->
       <Border Classes="card">
         <StackPanel Spacing="4">
-          <TextBlock Classes="card-title" Text="功能" Margin="0,0,0,8"/>
+          <TextBlock Classes="card-title" Text="기능" Margin="0,0,0,8"/>
           <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,8">
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.Settings}"
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <StackPanel Grid.Column="1">
-              <TextBlock Text="功能开关"/>
-              <TextBlock Classes="secondary" Text="选择哪些功能出现在界面中"/>
-            </StackPanel>
-            <Button Grid.Column="2" Content="编辑…" VerticalAlignment="Center"
-                    ToolTip.Tip="打开功能开关面板"
+            <TextBlock Grid.Column="1" Text="표시할 기능" VerticalAlignment="Center"/>
+            <Button Grid.Column="2" Content="편집…" VerticalAlignment="Center"
+                    ToolTip.Tip="기능 표시 설정 열기"
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).OpenFeaturePanelCommand}"/>
           </Grid>
         </StackPanel>
@@ -89,20 +77,17 @@
       <!-- 下载分组 -->
       <Border Classes="card">
         <StackPanel Spacing="4">
-          <TextBlock Classes="card-title" Text="下载" Margin="0,0,0,8"/>
+          <TextBlock Classes="card-title" Text="다운로드" Margin="0,0,0,8"/>
           <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,8">
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.ArrowDownload}"
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
-            <StackPanel Grid.Column="1">
-              <TextBlock Text="下载目录"/>
-              <TextBlock Classes="secondary" Text="文件保存到本地的位置"/>
-            </StackPanel>
+            <TextBlock Grid.Column="1" Text="다운로드 폴더" VerticalAlignment="Center"/>
             <Grid Grid.Column="2" ColumnDefinitions="Auto,Auto" VerticalAlignment="Center">
               <TextBox Grid.Column="0" Text="{Binding DownloadDir, UpdateSourceTrigger=LostFocus}" MinWidth="320"
-                       ToolTip.Tip="输入完成后失焦才保存，避免半截路径被写入设置"/>
-              <Button Grid.Column="1" Content="浏览…" Click="OnBrowseDownloadDir" Margin="8,0,0,0"
-                      ToolTip.Tip="选择下载目录"/>
+                       ToolTip.Tip="입력 후 다른 곳을 클릭하면 저장됩니다."/>
+              <Button Grid.Column="1" Content="찾아보기…" Click="OnBrowseDownloadDir" Margin="8,0,0,0"
+                      ToolTip.Tip="다운로드 폴더 선택"/>
             </Grid>
           </Grid>
 
@@ -111,8 +96,8 @@
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
             <StackPanel Grid.Column="1">
-              <TextBlock Text="单任务连接数"/>
-              <TextBlock Classes="secondary" Text="每个文件拆成几段同时下载（1-16），重启后生效"/>
+              <TextBlock Text="파일당 연결 수"/>
+              <TextBlock Classes="secondary" TextWrapping="Wrap" Text="1~16개. 앱을 다시 시작하면 적용됩니다."/>
             </StackPanel>
             <TextBox Grid.Column="2" Text="{Binding Aria2Connections}" MinWidth="80" VerticalAlignment="Center"/>
           </Grid>
@@ -125,8 +110,8 @@
                       Width="20" Height="20" VerticalAlignment="Top" Margin="0,4,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
             <StackPanel Grid.Column="1">
-              <TextBlock Text="同时下载数"/>
-              <TextBlock Classes="secondary" Text="队列里同时进行的任务个数（1-20），重启后生效"/>
+              <TextBlock Text="동시 다운로드 수"/>
+              <TextBlock Classes="secondary" TextWrapping="Wrap" Text="1~20개. 앱을 다시 시작하면 적용됩니다."/>
             </StackPanel>
             <TextBox Grid.Column="2" Text="{Binding Aria2MaxConcurrent}" MinWidth="80" VerticalAlignment="Center"/>
           </Grid>
@@ -139,22 +124,22 @@
       <!-- 关于分组 -->
       <Border Classes="card">
         <StackPanel Spacing="4">
-          <TextBlock Classes="card-title" Text="关于" Margin="0,0,0,8"/>
+          <TextBlock Classes="card-title" Text="앱 정보" Margin="0,0,0,8"/>
 
           <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,6">
             <PathIcon Grid.Column="0" Data="{x:Static local:AppIcons.PandreMarkHollow}"
                       Width="20" Height="20" VerticalAlignment="Center" Margin="0,0,14,0"
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-              <TextBlock Text="盘多录 Pandre"/>
+              <TextBlock Text="Pandre"/>
               <TextBlock Classes="secondary" FontSize="11" Margin="0,2,0,0"
-                         Text="GPL-3.0 · 聚合百度网盘与夸克网盘"/>
+                         Text="GPL-3.0 · 바이두 넷디스크 클라이언트"/>
             </StackPanel>
             <Button Grid.Column="2" VerticalAlignment="Center" Tag="repo" Click="OnOpenLinkClick"
-                    ToolTip.Tip="在浏览器中打开 GitHub 仓库">
+                    ToolTip.Tip="브라우저에서 GitHub 저장소 열기">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Data="{x:Static local:AppIcons.OpenInNew}" Width="14" Height="14"/>
-                <TextBlock Text="GitHub 仓库" FontSize="12"/>
+                <TextBlock Text="GitHub 저장소" FontSize="12"/>
               </StackPanel>
             </Button>
           </Grid>
@@ -165,13 +150,13 @@
                       Foreground="{DynamicResource TextSecondaryBrush}"/>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
               <TextBlock Text="OMSociety"/>
-              <TextBlock Classes="secondary" FontSize="11" Margin="0,2,0,0" Text="开发者"/>
+              <TextBlock Classes="secondary" FontSize="11" Margin="0,2,0,0" Text="원본 개발자"/>
             </StackPanel>
             <Button Grid.Column="2" VerticalAlignment="Center" Tag="author" Click="OnOpenLinkClick"
-                    ToolTip.Tip="在浏览器中打开开发者主页">
+                    ToolTip.Tip="브라우저에서 원본 개발자 페이지 열기">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Data="{x:Static local:AppIcons.OpenInNew}" Width="14" Height="14"/>
-                <TextBlock Text="开发者主页" FontSize="12"/>
+                <TextBlock Text="개발자 페이지" FontSize="12"/>
               </StackPanel>
             </Button>
           </Grid>
